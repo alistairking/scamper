@@ -2,7 +2,7 @@
  * sc_pinger : scamper driver to probe destinations with various ping
  *             methods
  *
- * $Id: sc_pinger.c,v 1.51 2026/03/30 01:37:52 mjl Exp $
+ * $Id: sc_pinger.c,v 1.52 2026/11/05 07:05:02 mjl Exp $
  *
  * Copyright (C) 2020      The University of Waikato
  * Copyright (C) 2022-2025 Matthew Luckie
@@ -1836,15 +1836,15 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    return EXIT_FAILURE;
 
 #ifdef OPT_VERSION
   if(options & OPT_VERSION)
     {
       printf("sc_pinger version %s\n", PACKAGE_VERSION);
-      return 0;
+      return EXIT_SUCCESS;
     }
 #endif
 
-  return pinger_data();
+  return pinger_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

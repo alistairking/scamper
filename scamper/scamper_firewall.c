@@ -1,7 +1,7 @@
 /*
  * scamper_firewall.c
  *
- * $Id: scamper_firewall.c,v 1.71 2026/09/13 23:01:58 mjl Exp $
+ * $Id: scamper_firewall.c,v 1.75 2026/11/08 09:19:03 mjl Exp $
  *
  * Copyright (C) 2008-2011 The University of Waikato
  * Copyright (C) 2016-2026 Matthew Luckie
@@ -56,6 +56,7 @@ struct scamper_firewall_entry
 {
   int                      slot;
   int                      refcnt;
+  int                      installed;
   splaytree_node_t        *node;
   scamper_firewall_rule_t *rule;
 };
@@ -103,15 +104,11 @@ static int firewall_rule_cmp(const scamper_firewall_rule_t *a,
 
 static void firewall_rule_free(scamper_firewall_rule_t *sfw)
 {
-  if(sfw == NULL)
-    return;
-
   if(sfw->sfw_5tuple_src != NULL)
     scamper_addr_free(sfw->sfw_5tuple_src);
   if(sfw->sfw_5tuple_dst != NULL)
     scamper_addr_free(sfw->sfw_5tuple_dst);
   free(sfw);
-
   return;
 }
 
@@ -157,7 +154,8 @@ static void firewall_entry_free(scamper_firewall_entry_t *entry)
 {
   if(entry->node != NULL)
     splaytree_remove_node(entries, entry->node);
-  firewall_rule_free(entry->rule);
+  if(entry->rule != NULL)
+    firewall_rule_free(entry->rule);
   free(entry);
   return;
 }
@@ -297,7 +295,7 @@ void scamper_firewall_ipfw_cleanup(void)
   return;
 }
 
-void *ipfw_make(int n, uint16_t cmdlen, socklen_t *sl, ipfw_insn **insn)
+static void *ipfw_make(int n, uint16_t cmdlen, socklen_t *sl, ipfw_insn **insn)
 {
 #if __FreeBSD_version >= 1500000
   ip_fw3_opheader *fw = NULL;
@@ -1188,25 +1186,31 @@ static int pf_init(char *opts)
 #if defined(HAVE_IPFW) || defined(HAVE_PF)
 static int firewall_rule_delete(scamper_firewall_entry_t *entry)
 {
-#if defined(HAVE_IPFW)
-  if(ipfw_use != 0)
+  /* only delete a rule that was successfully installed. */
+  if(entry->installed != 0)
     {
-      if(ipfw_del(entry) != 0)
-	return -1;
-      goto done;
-    }
+#if defined(HAVE_IPFW)
+      if(ipfw_use != 0)
+	{
+	  if(ipfw_del(entry) != 0)
+	    return -1;
+	  goto done;
+	}
 #endif
 
 #if defined(HAVE_PF)
-  if(pf_use != 0)
-    {
-      if(pf_del(entry->slot) != 0)
-	return -1;
-      goto done;
-    }
+      if(pf_use != 0)
+	{
+	  if(pf_del(entry->slot) != 0)
+	    return -1;
+	  goto done;
+	}
 #endif
+    }
 
  done:
+  entry->installed = 0;
+
   /* put the rule back into the freeslots heap */
   if(heap_insert(freeslots, entry) == NULL)
     {
@@ -1216,8 +1220,11 @@ static int firewall_rule_delete(scamper_firewall_entry_t *entry)
   entry->refcnt = 0;
 
   /* free up the firewall rule associated with the entry */
-  firewall_rule_free(entry->rule);
-  entry->rule = NULL;
+  if(entry->rule != NULL)
+    {
+      firewall_rule_free(entry->rule);
+      entry->rule = NULL;
+    }
 
   return 0;
 }
@@ -1266,6 +1273,7 @@ scamper_firewall_entry_t *scamper_firewall_entry_get(scamper_firewall_rule_t *sf
     {
       if(ipfw_add(entry->slot, sfw) != 0)
 	goto err;
+      entry->installed = 1;
       goto done;
     }
 #endif
@@ -1275,6 +1283,7 @@ scamper_firewall_entry_t *scamper_firewall_entry_get(scamper_firewall_rule_t *sf
     {
       if(pf_add(entry->slot, sfw) != 0)
 	goto err;
+      entry->installed = 1;
       goto done;
     }
 #endif

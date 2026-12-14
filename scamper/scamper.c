@@ -1,7 +1,7 @@
 /*
  * scamper
  *
- * $Id: scamper.c,v 1.395 2026/09/25 21:54:09 mjl Exp $
+ * $Id: scamper.c,v 1.398 2026/11/04 17:20:19 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -1537,7 +1537,7 @@ void scamper_seteuid_lower(uid_t *uid_p, uid_t *euid_p)
   if(*uid_p != *euid_p && seteuid(*uid_p) != 0)
     {
       printerror(__func__, "could not return to uid");
-      exit(-errno);
+      exit(EXIT_FAILURE);
     }
   *euid_p = *uid_p;
   errno = saved_errno;
@@ -2046,7 +2046,10 @@ static int scamper(int argc, char *argv[])
   uid = getuid();
   euid = geteuid();
   if(uid != euid && seteuid(uid) != 0)
-    exit(-1);
+    {
+      printerror(__func__, "could not seteuid at startup");
+      goto done;
+    }
 #endif
 
   /*
@@ -2065,18 +2068,11 @@ static int scamper(int argc, char *argv[])
   timeBeginPeriod(1);
 #endif
 
-  /* ignore SIGPIPE and SIGCHLD */
+  /* ignore SIGPIPE */
 #if defined(HAVE_SIGNAL) && defined(SIGPIPE)
   if(signal(SIGPIPE, SIG_IGN) == SIG_ERR)
     {
       printerror(__func__, "could not ignore SIGPIPE");
-      goto done;
-    }
-#endif
-#if defined(HAVE_SIGNAL) && defined(SIGCHLD)
-  if(signal(SIGCHLD, SIG_IGN) == SIG_ERR)
-    {
-      printerror(__func__, "could not ignore SIGCHLD");
       goto done;
     }
 #endif
@@ -2544,5 +2540,5 @@ static int scamper(int argc, char *argv[])
 
 int main(int argc, char *argv[])
 {
-  return scamper(argc, argv);
+  return scamper(argc, argv) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

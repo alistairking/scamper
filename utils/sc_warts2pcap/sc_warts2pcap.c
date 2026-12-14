@@ -1,7 +1,7 @@
 /*
  * sc_warts2pcap
  *
- * $Id: sc_warts2pcap.c,v 1.12 2023/07/30 06:08:32 mjl Exp $
+ * $Id: sc_warts2pcap.c,v 1.14 2026/11/05 06:48:13 mjl Exp $
  *
  * Copyright (C) 2010 Stephen Eichler
  * Copyright (C) 2011 University of Waikato
@@ -346,7 +346,7 @@ int main(int argc, char *argv[])
       if(isatty(STDOUT_FILENO) != 0)
 	{
 	  fprintf(stderr, "not going to dump pcap to a tty, sorry\n");
-	  return -1;
+	  goto err;
 	}
 #endif
 
@@ -403,8 +403,8 @@ int main(int argc, char *argv[])
   fclose(outfile_fd);
   outfile_fd = NULL;
 
-  return 0;
+  return EXIT_SUCCESS;
 
  err:
-  return -1;
+  return EXIT_FAILURE;
 }

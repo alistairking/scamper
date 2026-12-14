@@ -1,4 +1,4 @@
-# $Id: Makefile.am,v 1.81 2026/07/13 22:49:25 mjl Exp $
+# $Id: Makefile.am,v 1.83 2026/11/08 01:02:32 mjl Exp $
 
 AUTOMAKE_OPTIONS = subdir-objects
 
@@ -47,6 +47,7 @@ noinst_PROGRAMS = \
 	fuzz_icmp6_parse \
 	fuzz_icmpext_parse \
 	unit_icmpext \
+	unit_libscamperctrl \
 	unit_json \
 	unit_options \
 	fuzz_osinfo \
@@ -67,7 +68,11 @@ noinst_PROGRAMS = \
 	fuzz_warts2json \
 	fuzz_warts2text
 
-noinst_LTLIBRARIES = libcmdtest.la libosinfotest.la libscamperfiletest.la
+noinst_LTLIBRARIES = \
+	libcmdtest.la \
+	libosinfotest.la \
+	libscamperfiletest.la \
+	libscamperctrltest.la
 
 libcmdtest_la_CFLAGS = -DBUILD_ADDRCACHE -DCOMMON_CHECK_ADDR
 libcmdtest_la_SOURCES = \
@@ -157,6 +162,12 @@ libscamperfiletest_la_SOURCES = \
 	../scamper/owamp/scamper_owamp_warts.c \
 	../scamper/owamp/scamper_owamp_json.c \
 	../scamper/owamp/scamper_owamp_lib.c
+
+libscamperctrltest_la_CFLAGS = -DTEST_LIBSCAMPERCTRL
+libscamperctrltest_la_SOURCES = \
+	../lib/libscamperctrl/libscamperctrl.c \
+	../mjl_splaytree.c \
+	../mjl_list.c
 
 unit_config_CFLAGS = $(AM_CFLAGS)
 unit_config_SOURCES = unit_config.c \
@@ -427,6 +438,14 @@ unit_icmpext_SOURCES = unit_icmpext.c \
 	../mjl_list.c \
 	../utils.c \
 	common.c
+
+unit_libscamperctrl_CFLAGS = \
+	-DTEST_LIBSCAMPERCTRL \
+	-I$(top_srcdir)/lib/libscamperctrl
+unit_libscamperctrl_SOURCES = \
+	unit_libscamperctrl.c \
+	../utils.c
+unit_libscamperctrl_LDADD = libscamperctrltest.la
 
 unit_json_CFLAGS = \
 	-I$(top_srcdir)/scamper/dealias \

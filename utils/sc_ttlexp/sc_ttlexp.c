@@ -1,7 +1,7 @@
 /*
  * sc_ttlexp: dump all unique source IP addresses in TTL expired messages
  *
- * $Id: sc_ttlexp.c,v 1.19 2026/07/25 02:06:29 mjl Exp $
+ * $Id: sc_ttlexp.c,v 1.20 2026/11/05 06:56:37 mjl Exp $
  *
  *         Matthew Luckie
  *         mjl@luckie.org.nz
@@ -229,7 +229,6 @@ int main(int argc, char *argv[])
     SCAMPER_FILE_OBJ_TRACELB,
   };
   uint16_t filter_cnt = sizeof(filter_types)/sizeof(uint16_t);
-
   void     *data;
   uint16_t  type;
   int       f;
@@ -246,16 +245,16 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
   if((st_ip4 = splaytree_alloc(scamper_addr_cmp_thunk)) == NULL ||
      (st_ip6 = splaytree_alloc(scamper_addr_cmp_thunk)) == NULL)
-    return -1;
+    goto err;
 
   if((filter = scamper_file_filter_alloc(filter_types, filter_cnt)) == NULL)
     {
       fprintf(stderr, "could not alloc filter\n");
-      return -1;
+      goto err;
     }
 
   for(f=0; f<=filec; f++)
@@ -266,7 +265,7 @@ int main(int argc, char *argv[])
 	    {
 	      usage();
 	      fprintf(stderr, "could not use stdin\n");
-	      return -1;
+	      goto err;
 	    }
 	}
       else if(f < filec)
@@ -275,7 +274,7 @@ int main(int argc, char *argv[])
 	    {
 	      usage();
 	      fprintf(stderr, "could not open %s\n", files[f]);
-	      return -1;
+	      goto err;
 	    }
 	}
       else break;
@@ -302,5 +301,8 @@ int main(int argc, char *argv[])
     }
 
   scamper_file_filter_free(filter);
-  return 0;
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }

@@ -21,7 +21,7 @@
  * along with this program; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  *
- * $Id: sc_tbitpmtud.c,v 1.43 2026/09/19 04:23:33 mjl Exp $
+ * $Id: sc_tbitpmtud.c,v 1.44 2026/11/05 07:10:58 mjl Exp $
  */
 
 #ifdef HAVE_CONFIG_H
@@ -1891,13 +1891,16 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
   if(pmtud_init() != 0)
-    return -1;
+    goto err;
 
   if(options & OPT_DUMP)
-    return pmtud_dump();
+    return pmtud_dump() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
-  return pmtud_data();
+  return pmtud_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ err:
+  return EXIT_FAILURE;
 }

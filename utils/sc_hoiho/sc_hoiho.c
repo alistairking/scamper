@@ -1,7 +1,7 @@
 /*
  * sc_hoiho: Holistic Orthography of Internet Hostname Observations
  *
- * $Id: sc_hoiho.c,v 1.40 2026/10/14 00:29:36 mjl Exp $
+ * $Id: sc_hoiho.c,v 1.43 2026/11/06 21:26:15 mjl Exp $
  *
  *         Matthew Luckie
  *         mjl@luckie.org.nz
@@ -23354,46 +23354,9 @@ static void cleanup(void)
   return;
 }
 
-int main(int argc, char *argv[])
+static int hoiho(void)
 {
-  int j, rc = -1;
-
-#ifdef HAVE_PTHREAD
-  long i;
-#endif
-
-#ifdef DMALLOC
-  free(malloc(1));
-#endif
-
-  atexit(cleanup);
-
-  if(check_options(argc, argv) != 0)
-    {
-      return -1;
-    }
-
-#ifdef OPT_VERSION
-  if(do_version)
-    {
-      printf("sc_hoiho version %s\n", PACKAGE_VERSION);
-      return 0;
-    }
-#endif
-
-#ifdef HAVE_PTHREAD
-  if(threadc == -1)
-    {
-      threadc = 1;
-#ifdef _SC_NPROCESSORS_ONLN
-      if((i = sysconf(_SC_NPROCESSORS_ONLN)) > 1)
-	threadc = i;
-#endif
-    }
-  fprintf(stderr, "using %ld threads\n", threadc);
-#else
-  threadc = 0;
-#endif
+  int j;
 
   /* load the public suffix list */
   if(load_suffix() != 0)
@@ -23485,6 +23448,47 @@ int main(int argc, char *argv[])
 	}
     }
 
-  rc = dump_funcs[dump_id].func();
-  return rc;
+  return dump_funcs[dump_id].func();
+}
+
+int main(int argc, char *argv[])
+{
+#ifdef HAVE_PTHREAD
+  long i;
+#endif
+
+#ifdef DMALLOC
+  free(malloc(1));
+#endif
+
+  atexit(cleanup);
+
+  if(check_options(argc, argv) != 0)
+    {
+      return EXIT_FAILURE;
+    }
+
+#ifdef OPT_VERSION
+  if(do_version)
+    {
+      printf("sc_hoiho version %s\n", PACKAGE_VERSION);
+      return EXIT_SUCCESS;
+    }
+#endif
+
+#ifdef HAVE_PTHREAD
+  if(threadc == -1)
+    {
+      threadc = 1;
+#ifdef _SC_NPROCESSORS_ONLN
+      if((i = sysconf(_SC_NPROCESSORS_ONLN)) > 1)
+	threadc = i;
+#endif
+    }
+  fprintf(stderr, "using %ld threads\n", threadc);
+#else
+  threadc = 0;
+#endif
+
+  return hoiho() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

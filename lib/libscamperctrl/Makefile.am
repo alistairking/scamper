@@ -1,4 +1,4 @@
-# $Id: Makefile.am,v 1.25 2026/10/19 03:47:08 mjl Exp $
+# $Id: Makefile.am,v 1.26 2026/12/13 23:39:19 mjl Exp $
 
 AUTOMAKE_OPTIONS = subdir-objects
 
@@ -6,7 +6,7 @@ AM_CPPFLAGS = -I$(top_srcdir)
 
 lib_LTLIBRARIES = libscamperctrl.la
 
-libscamperctrl_la_LDFLAGS = -version-info 9:1:5 \
+libscamperctrl_la_LDFLAGS = -version-info 9:2:5 \
 	-export-symbols-regex '^scamper_(attp|ctrl|inst|task|mux|vp|vpset)_'
 
 libscamperctrl_la_LIBADD = @WINSOCK_LIBS@

@@ -2,8 +2,9 @@
 
 use strict;
 use warnings;
+use POSIX qw(EXIT_SUCCESS EXIT_FAILURE);
 
-my $rc = 0;
+my $rc = EXIT_SUCCESS;
 
 my @tests = (
     ["unit_addr"],
@@ -30,6 +31,7 @@ my @tests = (
     ["unit_huffman"],
     ["unit_icmpext"],
     ["unit_json"],
+    ["unit_libscamperctrl"],
     ["unit_options"],
     ["unit_osinfo"],
     ["unit_ping_dup"],
@@ -58,12 +60,12 @@ foreach my $test (@tests)
 
     if(scalar(@out) == 0)
     {
-	$rc = -1;
+	$rc = EXIT_FAILURE;
 	printf "%-24s %s\n", $test->[0], "no output";
     }
     else
     {
-	$rc = -1 if(scalar(@out) != 1 || $out[0] ne "OK");
+	$rc = EXIT_FAILURE if(scalar(@out) != 1 || $out[0] ne "OK");
 	foreach my $out (@out)
 	{
 	    printf "%-24s %s\n", $test->[0], $out;

@@ -1,7 +1,7 @@
 /*
  * sc_bdrmap: driver to map first hop border routers of networks
  *
- * $Id: sc_bdrmap.c,v 1.77 2026/07/25 02:06:29 mjl Exp $
+ * $Id: sc_bdrmap.c,v 1.79 2026/11/08 08:45:51 mjl Exp $
  *
  *         Matthew Luckie
  *         mjl@caida.org / mjl@wand.net.nz
@@ -5207,6 +5207,8 @@ static void ctrlcb(scamper_inst_t *inst, uint8_t type, scamper_task_t *task,
   void *obj_data;
   int rc = -1;
 
+  gettimeofday_wrap(&now);
+
   if(type == SCAMPER_CTRL_TYPE_MORE)
     {
       more++;
@@ -8714,31 +8716,37 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
 #ifdef OPT_VERSION
   if(options & OPT_VERSION)
     {
       printf("sc_bdrmap version %s\n", PACKAGE_VERSION);
-      return 0;
+      goto done;
     }
 #endif
 
   /* if we were asked to print usage information, stop now */
   if(options & OPT_HELP)
-    return 0;
+    goto done;
 
   /* start a daemon if asked to */
 #ifdef HAVE_DAEMON
   if((options & OPT_DAEMON) != 0 && daemon(1, 0) != 0)
-    return -1;
+    goto err;
 #endif
 
   if(bdrmap_init() != 0)
-    return -1;
+    goto err;
 
   if(options & OPT_DUMP)
-    return bdrmap_dump();
+    return bdrmap_dump() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
-  return bdrmap_data();
+  return bdrmap_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ done:
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }
