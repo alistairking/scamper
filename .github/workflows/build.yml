@@ -84,11 +84,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: macos-14
-            platform: darwin-arm64
           - runner: macos-15
             platform: darwin-arm64
           - runner: macos-26
+            platform: darwin-arm64
+          - runner: xcode-27
             platform: darwin-arm64
     runs-on: ${{ matrix.runner }}
     steps:
