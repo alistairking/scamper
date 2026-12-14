@@ -1,6 +1,6 @@
 # Process this file with autoconf to produce a configure script.
 
-AC_INIT([scamper],[20261019],[mjl@luckie.org.nz])
+AC_INIT([scamper],[20261214],[mjl@luckie.org.nz])
 
 AC_CONFIG_SRCDIR([scamper/scamper.c])
 AC_CONFIG_AUX_DIR([.])
@@ -509,6 +509,8 @@ AC_CHECK_FUNCS(uname)
 AC_CHECK_FUNCS(unveil)
 
 AC_CHECK_SIZEOF(long)
+
+AC_CHECK_DECLS([getpagesize])
 
 # select() on windows requires linking against the winsock library,
 # which AC_CHECK_FUNCS does not do

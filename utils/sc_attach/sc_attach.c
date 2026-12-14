@@ -21,7 +21,7 @@
  * along with this program; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  *
- * $Id: sc_attach.c,v 1.51 2026/02/27 22:55:07 mjl Exp $
+ * $Id: sc_attach.c,v 1.52 2026/11/05 06:53:49 mjl Exp $
  *
  */
 
@@ -811,36 +811,36 @@ int main(int argc, char *argv[])
   random_seed();
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
 #ifdef PACKAGE_VERSION
   if(options & OPT_VERSION)
     {
       printf("sc_attach version %s\n", PACKAGE_VERSION);
-      return 0;
+      goto done;
     }
 #endif
 
 #ifdef HAVE_DAEMON
   if((options & OPT_DAEMON) != 0 && daemon(1, 0) != 0)
-    return -1;
+    goto err;
 #endif
 
   /* connect to the scamper process */
   if(do_scamperconnect() != 0)
-    return -1;
+    goto err;
 
   if((commands = slist_alloc()) == NULL)
     {
       fprintf(stderr, "could not alloc commands list\n");
-      return -1;
+      goto err;
     }
 
   if(do_infile() != 0)
-    return -1;
+    goto err;
 
   if(do_outfile() != 0)
-    return -1;
+    goto err;
 
   while(error == 0)
     {
@@ -887,25 +887,29 @@ int main(int argc, char *argv[])
 	  if(errno == EINTR) continue;
 	  fprintf(stderr, "%s: could not select: %s\n",
 		  __func__, strerror(errno));
-	  break;
+	  goto err;
 	}
 
       if(stdin_fd != -1 && rfdsp != NULL && FD_ISSET(stdin_fd, rfdsp) &&
 	 do_stdinread() != 0)
-	return -1;
+	goto err;
 
       if(scamper_fd != -1 && rfdsp != NULL && FD_ISSET(scamper_fd, rfdsp) &&
 	 do_scamperread() != 0)
-	return -1;
+	goto err;
 
       if(scamper_fd != -1 && wfdsp != NULL && FD_ISSET(scamper_fd, wfdsp) &&
 	 do_scamperwrite() != 0)
-	return -1;
+	goto err;
 
       if(stdout_fd != -1 && wfdsp != NULL && FD_ISSET(stdout_fd, wfdsp) &&
 	 do_stdoutwrite() != 0)
-	return -1;
+	goto err;
     }
 
-  return 0;
+ done:
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }

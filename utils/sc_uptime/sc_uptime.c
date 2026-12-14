@@ -9,7 +9,7 @@
  * Copyright (C) 2023      The Regents of the University of California
  * Copyright (C) 2023-2026 Matthew Luckie
  *
- * $Id: sc_uptime.c,v 1.96 2026/09/26 01:53:21 mjl Exp $
+ * $Id: sc_uptime.c,v 1.99 2026/11/05 06:50:22 mjl Exp $
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -1090,6 +1090,8 @@ static void ctrlcb(scamper_inst_t *inst, uint8_t type, scamper_task_t *task,
  */
 static int do_scamperconnect(void)
 {
+  const char *type = "unknown";
+
   if((scamper_ctrl = scamper_ctrl_alloc(ctrlcb)) == NULL)
     {
       fprintf(stderr, "%s: could not alloc scamper_ctrl\n", __func__);
@@ -1098,21 +1100,23 @@ static int do_scamperconnect(void)
 
   if(options & OPT_PORT)
     {
+      type = "port";
       scamper_inst = scamper_inst_inet(scamper_ctrl, NULL, NULL, port);
-      if(scamper_inst == NULL)
-	fprintf(stderr, "%s: could not alloc port inst: %s\n", __func__,
-		scamper_ctrl_strerror(scamper_ctrl));
     }
 #ifdef HAVE_SOCKADDR_UN
   else if(options & OPT_UNIX)
     {
+      type = "unix";
       scamper_inst = scamper_inst_unix(scamper_ctrl, NULL, unix_name);
-      if(scamper_inst == NULL)
-	fprintf(stderr, "%s: could not alloc unix inst: %s\n", __func__,
-		scamper_ctrl_strerror(scamper_ctrl));
     }
 #endif
-  else return -1;
+
+  if(scamper_inst == NULL)
+    {
+      fprintf(stderr, "%s: could not alloc %s inst: %s\n", __func__, type,
+	      scamper_ctrl_strerror(scamper_ctrl));
+      return -1;
+    }
 
   return 0;
 }
@@ -1587,6 +1591,9 @@ static int up_data(void)
 	}
 
       scamper_ctrl_wait(scamper_ctrl, tv_ptr);
+
+      if(error != 0)
+	return -1;
     }
 
   rc = 0;
@@ -3185,25 +3192,28 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
   if(up_init() != 0)
-    return -1;
+    goto err;
 
   if(options & OPT_CREATE)
-    return up_create();
+    return up_create() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
   if(options & OPT_ADDRFILE)
-    return up_addrfile();
+    return up_addrfile() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
   if(options & OPT_DONOTPROBE)
-    return up_donotprobe();
+    return up_donotprobe() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
   if(options & OPT_IMPORT)
-    return up_import();
+    return up_import() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
   if(options & OPT_REBOOTS)
-    return up_reboots();
+    return up_reboots() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
-  return up_data();
+  return up_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ err:
+  return EXIT_FAILURE;
 }

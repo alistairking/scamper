@@ -1,7 +1,7 @@
 /*
  * sc_warts2text
  *
- * $Id: sc_warts2text.c,v 1.35 2023/09/24 22:35:02 mjl Exp $
+ * $Id: sc_warts2text.c,v 1.36 2026/11/05 06:46:49 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -271,13 +271,13 @@ int main(int argc, char *argv[])
 
   if(check_options(argc, argv) != 0)
     {
-      return -1;
+      goto done;
     }
 
   if((out = scamper_file_openfd(STDOUT_FILENO, NULL, 'w', "text")) == NULL)
     {
       fprintf(stderr, "could not associate stdout\n");
-      return -1;
+      goto done;
     }
 
   filter = scamper_file_filter_alloc(types, sizeof(types)/sizeof(uint16_t));
@@ -335,5 +335,5 @@ int main(int argc, char *argv[])
   if(in != NULL) scamper_file_close(in);
   if(out != NULL) scamper_file_close(out);
   if(filter != NULL) scamper_file_filter_free(filter);
-  return rc;
+  return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

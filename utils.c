@@ -1,7 +1,7 @@
 /*
  * utils.c
  *
- * $Id: utils.c,v 1.304 2026/07/13 11:12:53 mjl Exp $
+ * $Id: utils.c,v 1.305 2026/11/02 06:37:25 mjl Exp $
  *
  * Copyright (C) 2003-2006 Matthew Luckie
  * Copyright (C) 2006-2011 The University of Waikato
@@ -31,10 +31,16 @@
 #include "internal.h"
 #include "utils.h"
 
-static const uint8_t inc[2][10] = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-				   {1, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-static uint8_t u32tostr(char *buf, uint32_t x);
-static uint8_t u16tostr(char *buf, uint16_t x);
+/*
+ * static const uint8_t inc[2][10] = {
+ *  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+ *  {1, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+ * };
+ */
+#define INCZ(i, z) (((i) & 1U) & ((z) == 0))
+
+static size_t u32tostr(char *buf, uint32_t x);
+static size_t u16tostr(char *buf, uint16_t x);
 
 #if defined(HAVE_STRUCT_SOCKADDR_SA_LEN)
 int sockaddr_len(const struct sockaddr *sa)
@@ -1749,7 +1755,7 @@ char *string_firstof_char(char *str, char delim)
   return firstof;
 }
 
-static uint8_t u32tostr(char *buf, uint32_t x)
+static size_t u32tostr(char *buf, uint32_t x)
 {
   static const uint32_t s1b[5] = {0, 1000000000U, 2000000000U, 3000000000U,
 				  4000000000U};
@@ -1772,23 +1778,23 @@ static uint8_t u32tostr(char *buf, uint32_t x)
   static const uint16_t s100[10] = {0, 100, 200, 300, 400, 500, 600,
 				    700, 800, 900};
   static const uint8_t s10[10] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90};
-  uint32_t z; uint8_t i = 1, out = 0;
+  uint32_t z; size_t i = 1, out = 0;
 
-  z = x / 1000000000U; buf[0] = z + '0'; x -= s1b[z];   i = inc[i][z]; out += i;
-  z = x / 100000000U;  buf[1] = z + '0'; x -= s100m[z]; i = inc[i][z]; out += i;
-  z = x / 10000000U;   buf[2] = z + '0'; x -= s10m[z];  i = inc[i][z]; out += i;
-  z = x / 1000000U;    buf[3] = z + '0'; x -= s1m[z];   i = inc[i][z]; out += i;
-  z = x / 100000U;     buf[4] = z + '0'; x -= s100k[z]; i = inc[i][z]; out += i;
-  z = x / 10000U;      buf[5] = z + '0'; x -= s10k[z];  i = inc[i][z]; out += i;
-  z = x / 1000U;       buf[6] = z + '0'; x -= s1k[z];   i = inc[i][z]; out += i;
-  z = x / 100U;        buf[7] = z + '0'; x -= s100[z];  i = inc[i][z]; out += i;
-  z = x / 10U;         buf[8] = z + '0'; x -= s10[z];   i = inc[i][z]; out += i;
+  z = x / 1000000000U; buf[0] = z + '0'; x -= s1b[z];   i = INCZ(i,z); out += i;
+  z = x / 100000000U;  buf[1] = z + '0'; x -= s100m[z]; i = INCZ(i,z); out += i;
+  z = x / 10000000U;   buf[2] = z + '0'; x -= s10m[z];  i = INCZ(i,z); out += i;
+  z = x / 1000000U;    buf[3] = z + '0'; x -= s1m[z];   i = INCZ(i,z); out += i;
+  z = x / 100000U;     buf[4] = z + '0'; x -= s100k[z]; i = INCZ(i,z); out += i;
+  z = x / 10000U;      buf[5] = z + '0'; x -= s10k[z];  i = INCZ(i,z); out += i;
+  z = x / 1000U;       buf[6] = z + '0'; x -= s1k[z];   i = INCZ(i,z); out += i;
+  z = x / 100U;        buf[7] = z + '0'; x -= s100[z];  i = INCZ(i,z); out += i;
+  z = x / 10U;         buf[8] = z + '0'; x -= s10[z];   i = INCZ(i,z); out += i;
   buf[9] = x + '0';
 
   return out;
 }
 
-static uint8_t u16tostr(char *buf, uint16_t x)
+static size_t u16tostr(char *buf, uint16_t x)
 {
   static const uint16_t s10k[7] = {0, 10000U, 20000U, 30000U, 40000U,
 				   50000U, 60000U};
@@ -1797,25 +1803,25 @@ static uint8_t u16tostr(char *buf, uint16_t x)
   static const uint16_t s100[10] = {0, 100, 200, 300, 400, 500, 600,
 				    700, 800, 900};
   static const uint8_t s10[10] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90};
-  uint16_t z; uint8_t i = 1, out = 0;
+  uint16_t z; size_t i = 1, out = 0;
 
-  z = x / 10000U; buf[0] = z + '0'; x -= s10k[z]; i = inc[i][z]; out += i;
-  z = x / 1000U;  buf[1] = z + '0'; x -= s1k[z];  i = inc[i][z]; out += i;
-  z = x / 100U;   buf[2] = z + '0'; x -= s100[z]; i = inc[i][z]; out += i;
-  z = x / 10U;    buf[3] = z + '0'; x -= s10[z];  i = inc[i][z]; out += i;
+  z = x / 10000U; buf[0] = z + '0'; x -= s10k[z]; i = INCZ(i,z); out += i;
+  z = x / 1000U;  buf[1] = z + '0'; x -= s1k[z];  i = INCZ(i,z); out += i;
+  z = x / 100U;   buf[2] = z + '0'; x -= s100[z]; i = INCZ(i,z); out += i;
+  z = x / 10U;    buf[3] = z + '0'; x -= s10[z];  i = INCZ(i,z); out += i;
   buf[4] = x + '0';
 
   return out;
 }
 
-static uint8_t u8tostr(char *buf, uint8_t x)
+static size_t u8tostr(char *buf, uint8_t x)
 {
   static const uint8_t s100[3] = {0, 100U, 200U};
   static const uint8_t s10[10] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90};
-  uint8_t z, i = 1, out = 0;
+  uint8_t z; size_t i = 1, out = 0;
 
-  z = x / 100; buf[0] = z + '0'; x -= s100[z]; i = inc[i][z]; out += i;
-  z = x / 10;  buf[1] = z + '0'; x -= s10[z];  i = inc[i][z]; out += i;
+  z = x / 100; buf[0] = z + '0'; x -= s100[z]; i = INCZ(i,z); out += i;
+  z = x / 10;  buf[1] = z + '0'; x -= s10[z];  i = INCZ(i,z); out += i;
   buf[2] = x + '0';
 
   return out;
@@ -1854,9 +1860,8 @@ void string_concatc(char *str, size_t len, size_t *off, char c)
 void string_concat_u8(char *str, size_t len, size_t *off,
 		      const char *pre, uint8_t val)
 {
-  size_t left, wc, cp;
+  size_t left, wc, cp, rc;
   char buf[3];
-  uint8_t rc;
 
   if(pre != NULL)
     string_concat(str, len, off, pre);
@@ -1876,9 +1881,8 @@ void string_concat_u8(char *str, size_t len, size_t *off,
 void string_concat_u16(char *str, size_t len, size_t *off,
 		       const char *pre, uint16_t val)
 {
-  size_t left, wc, cp;
+  size_t left, wc, cp, rc;
   char buf[5];
-  uint8_t rc;
 
   if(pre != NULL)
     string_concat(str, len, off, pre);
@@ -1898,9 +1902,8 @@ void string_concat_u16(char *str, size_t len, size_t *off,
 void string_concat_u32(char *str, size_t len, size_t *off,
 		       const char *pre, uint32_t val)
 {
-  size_t left, wc, cp;
+  size_t left, wc, cp, rc;
   char buf[10];
-  uint8_t rc;
 
   if(pre != NULL)
     string_concat(str, len, off, pre);

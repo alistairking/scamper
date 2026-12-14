@@ -1,7 +1,7 @@
 /*
  * unit_http_lib: unit tests for http library
  *
- * $Id: unit_http_lib.c,v 1.4 2025/02/27 07:37:00 mjl Exp $
+ * $Id: unit_http_lib.c,v 1.5 2026/11/05 18:10:34 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -130,6 +130,7 @@ static int test_rxhdr(void)
   scamper_http_t *http = NULL;
   scamper_http_hdr_fields_t *rxhdrs = NULL;
   scamper_http_hdr_field_t *field;
+  char *value_dup = NULL;
   const char *name, *value, *hdr =
     "HTTP/1.1 200 OK\r\n"
     "Transfer-Encoding: Chunked\r\n"
@@ -139,13 +140,14 @@ static int test_rxhdr(void)
     "Bad2:  \r\n"
     "Foo:   bar  \n"
     "\r\n";
+  int rc = -1;
 
   if((http = scamper_http_alloc()) == NULL ||
      (http->bufs = malloc_zero((sizeof(scamper_http_buf_t *) * 1))) == NULL ||
      (http->bufs[0] = htb_make(SCAMPER_HTTP_BUF_DIR_RX,
 			       SCAMPER_HTTP_BUF_TYPE_HDR,
 			       hdr, strlen(hdr))) == NULL)
-    return -1;
+    goto done;
   http->bufc = 1;
 
   if((rxhdrs = scamper_http_rx_hdr_fields_get(http)) == NULL ||
@@ -161,13 +163,82 @@ static int test_rxhdr(void)
      (field = scamper_http_hdr_fields_get(rxhdrs, 2)) == NULL ||
      (name = scamper_http_hdr_field_name_get(field)) == NULL ||
      (value = scamper_http_hdr_field_value_get(field)) == NULL ||
-     strcmp(name, "Foo") != 0 || strcmp(value, "bar") != 0)
-    return -1;
+     strcmp(name, "Foo") != 0 || strcmp(value, "bar") != 0 ||
+     scamper_http_rx_hdr_name_get(http, "x-missing", &value_dup) != 0 ||
+     value_dup != NULL ||
+     scamper_http_rx_hdr_name_get(http, "foo", &value_dup) != 0 ||
+     value_dup == NULL || strcmp(value_dup, "bar") != 0)
+    goto done;
+  free(value_dup); value_dup = NULL;
 
-  scamper_http_hdr_fields_free(rxhdrs);
-  scamper_http_free(http);
+  rc = 0;
 
-  return 0;
+ done:
+  if(value_dup != NULL) free(value_dup);
+  if(rxhdrs != NULL) scamper_http_hdr_fields_free(rxhdrs);
+  if(http != NULL) scamper_http_free(http);
+  return rc;
+}
+
+static int test_txhdr(void)
+{
+  scamper_http_t *http = NULL;
+  scamper_http_hdr_fields_t *txhdrs = NULL;
+  scamper_http_hdr_field_t *field;
+  const char *name, *value;
+  char *value_dup = NULL;
+  const char *hdr =
+    "GET / HTTP/1.1\r\n"
+    "Host: www.example.com\r\n"
+    "X-Test: value\r\n"
+    "X-Other: two\r\n"
+    "\r\n";
+  uint8_t *buf = NULL;
+  size_t len;
+  int rc = -1;
+
+  if((http = scamper_http_alloc()) == NULL ||
+     (http->bufs = malloc_zero(sizeof(scamper_http_buf_t *))) == NULL ||
+     (http->bufs[0] = htb_make(SCAMPER_HTTP_BUF_DIR_TX,
+			       SCAMPER_HTTP_BUF_TYPE_HDR,
+			       hdr, strlen(hdr))) == NULL)
+    goto done;
+  http->bufc = 1;
+
+  if(scamper_http_tx_hdr_len_get(http, &len) != 0 ||
+     len != strlen(hdr) + 1 || (buf = malloc(len)) == NULL ||
+     scamper_http_tx_hdr_get(http, buf, len) != 0 ||
+     strcmp((const char *)buf, hdr) != 0 ||
+     scamper_http_tx_hdr_get(http, buf, len - 1) == 0 ||
+     (txhdrs = scamper_http_tx_hdr_fields_get(http)) == NULL ||
+     scamper_http_hdr_fields_count_get(txhdrs) != 3 ||
+     (field = scamper_http_hdr_fields_get(txhdrs, 0)) == NULL ||
+     (name = scamper_http_hdr_field_name_get(field)) == NULL ||
+     (value = scamper_http_hdr_field_value_get(field)) == NULL ||
+     strcmp(name, "Host") != 0 || strcmp(value, "www.example.com") != 0 ||
+     (field = scamper_http_hdr_fields_get(txhdrs, 1)) == NULL ||
+     (name = scamper_http_hdr_field_name_get(field)) == NULL ||
+     (value = scamper_http_hdr_field_value_get(field)) == NULL ||
+     strcmp(name, "X-Test") != 0 || strcmp(value, "value") != 0 ||
+     (field = scamper_http_hdr_fields_get(txhdrs, 2)) == NULL ||
+     (name = scamper_http_hdr_field_name_get(field)) == NULL ||
+     (value = scamper_http_hdr_field_value_get(field)) == NULL ||
+     strcmp(name, "X-Other") != 0 || strcmp(value, "two") != 0 ||
+     scamper_http_tx_hdr_name_get(http, "x-missing", &value_dup) != 0 ||
+     value_dup != NULL ||
+     scamper_http_tx_hdr_name_get(http, "x-test", &value_dup) != 0 ||
+     value_dup == NULL || strcmp(value_dup, "value") != 0)
+    goto done;
+  free(value_dup); value_dup = NULL;
+
+  rc = 0;
+
+ done:
+  if(value_dup != NULL) free(value_dup);
+  if(buf != NULL) free(buf);
+  if(txhdrs != NULL) scamper_http_hdr_fields_free(txhdrs);
+  if(http != NULL) scamper_http_free(http);
+  return rc;
 }
 
 int main(int argc, char *argv[])
@@ -175,6 +246,7 @@ int main(int argc, char *argv[])
   static int (* const tests[])(void) = {
     test_chunked,
     test_rxhdr,
+    test_txhdr,
   };
   size_t i, testc = sizeof(tests) / sizeof(void *);
 

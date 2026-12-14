@@ -1,7 +1,7 @@
 /*
  * unit_cmd_http : unit tests for http commands
  *
- * $Id: unit_cmd_http.c,v 1.8 2026/06/13 04:50:46 mjl Exp $
+ * $Id: unit_cmd_http.c,v 1.9 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -61,6 +61,20 @@ static int http_check(const scamper_http_t *http, const char *ip,
      (file = scamper_http_file_get(http)) == NULL ||
      strcmp(file, file_cmp) != 0 ||
      scamper_http_dport_get(http) != dport)
+    return -1;
+  return 0;
+}
+
+static int http_example_headers_two(const scamper_http_t *http)
+{
+  const char *header;
+  if(http_check(http, "192.0.2.1", SCAMPER_HTTP_TYPE_HTTP,
+		"www.example.com", 80, "/") != 0 ||
+     scamper_http_headerc_get(http) != 2 ||
+     (header = scamper_http_header_get(http, 0)) == NULL ||
+     strcmp(header, "X-Test: value") != 0 ||
+     (header = scamper_http_header_get(http, 1)) == NULL ||
+     strcmp(header, "X-Other: two") != 0)
     return -1;
   return 0;
 }
@@ -223,6 +237,12 @@ int main(int argc, char *argv[])
      http_example_header_foob},
     {"-O insecure -u https://www.example.com/ 192.0.2.1", https_insecure},
     {"-m 45.654321 -u https://www.example.com/ 192.0.2.1", https_maxtime},
+    {"-H 'X-Test: value' -H 'X-Other: two' -u http://www.example.com/ 192.0.2.1",
+     http_example_headers_two},
+    {"-m 0 -u http://www.example.com/ 192.0.2.1", isnull},
+    {"-m 86401 -u http://www.example.com/ 192.0.2.1", isnull},
+    {"-O unknown -u http://www.example.com/ 192.0.2.1", isnull},
+    {"-u http://www.example.com/", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];

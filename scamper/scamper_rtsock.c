@@ -1,7 +1,7 @@
 /*
  * scamper_rtsock: code to deal with a route socket or equivalent
  *
- * $Id: scamper_rtsock.c,v 1.117 2026/06/28 02:44:57 mjl Exp $
+ * $Id: scamper_rtsock.c,v 1.118 2026/10/27 03:46:35 mjl Exp $
  *
  *          Matthew Luckie
  *
@@ -127,7 +127,11 @@ typedef struct rtsock_pair
   dlist_node_t    *node;  /* pointer to node in pair dlist */
 } rtsock_pair_t;
 
+#ifndef __linux__
 static pid_t    pid;          /* [unprivileged] process id */
+#else
+static uint32_t pid;          /* port id */
+#endif
 static uint16_t seq   = 0;    /* next sequence number to use */
 static dlist_t *pairs = NULL; /* list of addresses queried with their seq */
 
@@ -464,7 +468,7 @@ static void rtsock_parsemsg(uint8_t *buf, size_t len)
   nlmsg = (struct nlmsghdr *)buf;
 
   /* if the message isn't addressed to this pid, drop it */
-  if(nlmsg->nlmsg_pid != (uint32_t)pid)
+  if(nlmsg->nlmsg_pid != pid)
     return;
 
   if((pair = rtsock_pair_get(nlmsg->nlmsg_seq)) == NULL)
@@ -746,11 +750,31 @@ int scamper_rtsock_open()
 {
   int fd;
 
+#ifdef __linux__
+  struct sockaddr_nl snl;
+  socklen_t          sl;
+#endif
+
   if((fd = scamper_priv_rtsock()) == -1)
     {
       printerror(__func__, "could not open route socket");
       return -1;
     }
+
+#ifdef __linux__
+  sl = sizeof(snl);
+  memset(&snl, 0, sl);
+  snl.nl_family = AF_NETLINK;
+  if(bind(fd, (struct sockaddr *)&snl, sl) != 0 ||
+     getsockname(fd, (struct sockaddr *)&snl, &sl) != 0)
+    {
+      printerror(__func__, "could not bind netlink");
+      close(fd);
+      return -1;
+    }
+  pid = snl.nl_pid;
+  scamper_debug(__func__, "rtsock bound to %u pid %u", pid, (uint32_t)getpid());
+#endif
 
   return fd;
 }
@@ -844,7 +868,9 @@ int scamper_rtsock_init()
       printerror(__func__, "could not allocate pair list");
       return -1;
     }
+#ifndef __linux__
   pid = getpid();
+#endif
 #endif
 
 #ifdef __APPLE__

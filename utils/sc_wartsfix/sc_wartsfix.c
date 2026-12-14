@@ -1,7 +1,7 @@
 /*
  * warts-fix
  *
- * $Id: sc_wartsfix.c,v 1.14 2024/04/26 06:50:53 mjl Exp $
+ * $Id: sc_wartsfix.c,v 1.15 2026/11/04 17:59:33 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -139,9 +139,9 @@ int main(int argc, char *argv[])
     }
 
   fprintf(stderr, "stop at %s\n", offt_tostr(offs, sizeof(offs), off, 0, 'd'));
-  return 0;
+  return EXIT_SUCCESS;
 
  err:
   if(fixname != NULL) free(fixname);
-  return -1;
+  return EXIT_FAILURE;
 }

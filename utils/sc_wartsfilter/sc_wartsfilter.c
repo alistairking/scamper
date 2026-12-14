@@ -1,7 +1,7 @@
 /*
  * sc_wartsfilter
  *
- * $Id: sc_wartsfilter.c,v 1.23 2025/05/01 02:58:04 mjl Exp $
+ * $Id: sc_wartsfilter.c,v 1.24 2026/11/05 06:44:05 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -660,8 +660,8 @@ int main(int argc, char *argv[])
 	process_tracelb(data);
     }
 
-  return 0;
+  return EXIT_SUCCESS;
 
  err:
-  return -1;
+  return EXIT_FAILURE;
 }

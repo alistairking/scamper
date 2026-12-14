@@ -1,7 +1,7 @@
 /*
  * sc_remoted
  *
- * $Id: sc_remoted.c,v 1.163 2026/08/30 00:53:51 mjl Exp $
+ * $Id: sc_remoted.c,v 1.169 2026/12/13 04:11:14 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -554,8 +554,8 @@ static splaytree_t *mstree         = NULL;
 static dlist_t     *mslist         = NULL;
 static dlist_t     *gclist         = NULL;
 static dlist_t     *mxlist         = NULL;
-static int          stop           = 0;
-static int          reload         = 0;
+static volatile sig_atomic_t stop  = 0;
+static volatile sig_atomic_t reload = 0;
 static uint16_t     flags          = 0;
 static int          serversockets[2];
 static char        *muxsocket_name = NULL;
@@ -3421,6 +3421,11 @@ static void sc_mux_unix_read_do(sc_mux_t *mux)
 
       msg_chan = bytes_ntohl(mux->buf + off);
       msg_len  = bytes_ntohl(mux->buf + off + 4);
+
+      /* require all of a channel zero message before processing it */
+      if(msg_chan == 0 && msg_len > left - MUX_HDRLEN)
+	break;
+
       off += MUX_HDRLEN;
 
       /* have the code block at the top of the loop handle frame */
@@ -3430,10 +3435,6 @@ static void sc_mux_unix_read_do(sc_mux_t *mux)
 	  mux->recv_left = msg_len;
 	  continue;
 	}
-
-      /* require all of a channel zero message before processing it */
-      if(left < msg_len)
-	break;
 
       /* sc_mux_read_channel_zero() emits error messages */
       if(sc_mux_read_channel_zero(mux, mux->buf + off, msg_len) != 0)
@@ -3712,70 +3713,81 @@ static void cleanup(void)
 }
 
 #ifdef HAVE_OPENSSL
-static int remoted_tlsctx(void)
+static SSL_CTX *remoted_tlsctx(void)
 {
   STACK_OF(X509_NAME) *cert_names;
+  SSL_CTX *ctx = NULL;
 
-  if((tls_ctx = SSL_CTX_new(SSLv23_method())) == NULL)
+  if((ctx = SSL_CTX_new(SSLv23_method())) == NULL)
     {
       remote_error(__func__, "could not SSL_CTX_new(SSLv23_method())");
       if((options & OPT_DAEMON) == 0)
 	ERR_print_errors_fp(stderr);
-      return -1;
+      goto err;
     }
 
   /* load the server key materials */
-  if(SSL_CTX_use_certificate_chain_file(tls_ctx,tls_certfile)!=1)
+  if(SSL_CTX_use_certificate_chain_file(ctx, tls_certfile)!=1)
     {
       remote_error(__func__, "could not SSL_CTX_use_certificate_file");
       if((options & OPT_DAEMON) == 0)
 	ERR_print_errors_fp(stderr);
-      return -1;
+      goto err;
     }
-  if(SSL_CTX_use_PrivateKey_file(tls_ctx,tls_privfile,SSL_FILETYPE_PEM)!=1)
+  if(SSL_CTX_use_PrivateKey_file(ctx, tls_privfile, SSL_FILETYPE_PEM) != 1)
     {
       remote_error(__func__, "could not SSL_CTX_use_PrivateKey_file");
       if((options & OPT_DAEMON) == 0)
 	ERR_print_errors_fp(stderr);
-      return -1;
+      goto err;
     }
 
   if(tls_cafile != NULL)
     {
       /* load the materials to verify client certificates */
-      if(SSL_CTX_load_verify_locations(tls_ctx, tls_cafile, NULL) != 1)
+      if(SSL_CTX_load_verify_locations(ctx, tls_cafile, NULL) != 1)
 	{
 	  remote_error(__func__, "could not SSL_CTX_load_verify_locations");
 	  if((options & OPT_DAEMON) == 0)
 	    ERR_print_errors_fp(stderr);
-	  return -1;
+	  goto err;
 	}
       if((cert_names = SSL_load_client_CA_file(tls_cafile)) == NULL)
 	{
 	  remote_error(__func__, "could not SSL_load_client_CA_file");
 	  if((options & OPT_DAEMON) == 0)
 	    ERR_print_errors_fp(stderr);
-	  return -1;
+	  goto err;
 	}
-      SSL_CTX_set_client_CA_list(tls_ctx, cert_names);
-      SSL_CTX_set_verify(tls_ctx, SSL_VERIFY_PEER, NULL);
+      SSL_CTX_set_client_CA_list(ctx, cert_names);
+      SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     }
   else
     {
-      SSL_CTX_set_verify(tls_ctx, SSL_VERIFY_NONE, NULL);
+      SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
     }
-  SSL_CTX_set_options(tls_ctx,
+  SSL_CTX_set_options(ctx,
 		      SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
 		      SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
-  return 0;
+  return ctx;
+
+ err:
+  if(ctx != NULL) SSL_CTX_free(ctx);
+  return NULL;
 }
 
-static int remoted_tlsctx_reload(void)
+static void remoted_tlsctx_reload(void)
 {
+  SSL_CTX *ctx = NULL;
+
   if(tls_ctx == NULL)
-    return 0;
-  SSL_CTX_free(tls_ctx); tls_ctx = NULL;
-  return remoted_tlsctx();
+    return;
+  if((ctx = remoted_tlsctx()) == NULL)
+    return;
+  SSL_CTX_free(tls_ctx);
+  tls_ctx = ctx;
+
+  return;
 }
 #endif
 
@@ -3901,9 +3913,20 @@ static int metadata_line(char *line, void *param)
   else if(strcasecmp(attr, "iata") == 0) out = &md->iata;
   else remote_debug(__func__, "unknown attribute type %s", attr);
 
-  if(out != NULL && (*out = strdup(value)) == NULL)
-    return -1;
-   
+  if(out != NULL)
+    {
+      /* if there are duplicate lines, keep the first value */
+      if(*out != NULL)
+	{
+	  remote_debug(__func__, "duplicate %s attribute for %s", attr, name);
+	  return 0;
+	}
+
+      /* make a copy of the value */
+      if((*out = strdup(value)) == NULL)
+	return -1;
+    }
+ 
   return 0;
 }
 
@@ -4043,8 +4066,7 @@ static int kqueue_loop(void)
 	   * remoted_tlsctx_reload() emits error messages via
 	   * remoted_tlsctx()
 	   */
-	  if(remoted_tlsctx_reload() != 0)
-	    return -1;
+	  remoted_tlsctx_reload();
 #endif
 	}
 
@@ -4236,8 +4258,7 @@ static int select_loop(void)
 	   * remoted_tlsctx_reload() emits error messages via
 	   * remoted_tlsctx()
 	   */
-	  if(remoted_tlsctx_reload() != 0)
-	    return -1;
+	  remoted_tlsctx_reload();
 #endif
 	}
 
@@ -4571,7 +4592,7 @@ static int remoted(int argc, char *argv[])
     goto done;
 
 #ifdef HAVE_OPENSSL
-  if(tls_certfile != NULL && remoted_tlsctx() != 0)
+  if(tls_certfile != NULL && (tls_ctx = remoted_tlsctx()) == NULL)
     goto done;
 #endif
 
@@ -4690,5 +4711,5 @@ static int remoted(int argc, char *argv[])
 
 int main(int argc, char *argv[])
 {
-  return remoted(argc, argv);
+  return remoted(argc, argv) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

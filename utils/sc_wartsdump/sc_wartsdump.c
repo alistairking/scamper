@@ -1,7 +1,7 @@
 /*
  * sc_wartsdump
  *
- * $Id: sc_wartsdump.c,v 1.339 2026/09/02 03:34:29 mjl Exp $
+ * $Id: sc_wartsdump.c,v 1.340 2026/11/05 06:47:58 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -2758,7 +2758,7 @@ int main(int argc, char *argv[])
     {
       usage();
       fprintf(stderr, "could not alloc filter\n");
-      return -1;
+      goto err;
     }
 
   for(f=0; f<argc; f++)
@@ -2772,7 +2772,7 @@ int main(int argc, char *argv[])
 	    {
 	      usage();
 	      fprintf(stderr, "could not use stdin\n");
-	      return -1;
+	      goto err;
 	    }
 	}
       else
@@ -2781,7 +2781,7 @@ int main(int argc, char *argv[])
 	    {
 	      usage();
 	      fprintf(stderr, "could not open %s\n", argv[f]);
-	      return -1;
+	      goto err;
 	    }
 	}
 
@@ -2871,5 +2871,8 @@ int main(int argc, char *argv[])
     }
 
   scamper_file_filter_free(filter);
-  return 0;
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }
