@@ -1,7 +1,7 @@
 /*
  * scamper_writebuf.c: use in combination with select to send without blocking
  *
- * $Id: scamper_writebuf.c,v 1.59 2026/05/24 07:36:02 mjl Exp $
+ * $Id: scamper_writebuf.c,v 1.62 2026/11/05 17:39:40 mjl Exp $
  *
  * Copyright (C) 2004-2006 Matthew Luckie
  * Copyright (C) 2006-2010 The University of Waikato
@@ -395,7 +395,8 @@ scamper_writebuf_t *scamper_writebuf_alloc(void)
       iov_max = 1;
 #endif
 
-#ifdef HAVE_GETPAGESIZE
+#if defined(HAVE_GETPAGESIZE) && \
+  defined(HAVE_DECL_GETPAGESIZE) && HAVE_DECL_GETPAGESIZE
       pagesize = getpagesize();
 #endif
     }

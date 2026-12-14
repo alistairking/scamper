@@ -1,7 +1,7 @@
 /*
  * sc_warts2json
  *
- * $Id: sc_warts2json.c,v 1.14 2025/12/04 08:11:00 mjl Exp $
+ * $Id: sc_warts2json.c,v 1.15 2026/11/05 07:17:00 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -60,25 +60,25 @@ int main(int argc, char *argv[])
     SCAMPER_FILE_OBJ_NEIGHBOURDISC,
     SCAMPER_FILE_OBJ_OWAMP,
   };
-  scamper_file_t *in, *out;
-  scamper_file_filter_t *filter;
+  scamper_file_t *in, *out = NULL;
+  scamper_file_filter_t *filter = NULL;
   char **files = NULL;
   int filec;
   uint16_t type;
   void *data;
-  int i;
+  int i, rc = -1;
 
   if((out = scamper_file_openfd(STDOUT_FILENO, NULL, 'w', "json")) == NULL)
     {
       fprintf(stderr, "could not associate stdout\n");
-      return -1;
+      goto done;
     }
 
   filter = scamper_file_filter_alloc(types, sizeof(types)/sizeof(uint16_t));
   if(filter == NULL)
     {
       fprintf(stderr, "could not allocate filter\n");
-      return -1;
+      goto done;
     }
 
   filec = argc - 1;
@@ -92,7 +92,7 @@ int main(int argc, char *argv[])
 	  if((in = scamper_file_openfd(STDIN_FILENO,"-",'r',"warts")) == NULL)
 	    {
 	      fprintf(stderr, "could not use stdin\n");
-	      return -1;
+	      goto done;
 	    }
 	}
       else if(i < filec)
@@ -101,7 +101,7 @@ int main(int argc, char *argv[])
 	    {
 	      fprintf(stderr, "could not open %s: %s\n",
 		      files[i], strerror(errno));
-	      return -1;
+	      goto done;
 	    }
 	}
       else break;
@@ -112,7 +112,7 @@ int main(int argc, char *argv[])
 	    break; /* EOF */
 
 	  if(scamper_file_write_obj(out, type, data) != 0)
-	    return -1;
+	    goto done;
 
 	  if(type == SCAMPER_FILE_OBJ_PING)
 	    scamper_ping_free(data);
@@ -140,7 +140,10 @@ int main(int argc, char *argv[])
       scamper_file_close(in);
     }
 
-  scamper_file_filter_free(filter);
-  scamper_file_close(out);
-  return 0;
+  rc = 0;
+
+ done:
+  if(filter != NULL) scamper_file_filter_free(filter);
+  if(out != NULL) scamper_file_close(out);
+  return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

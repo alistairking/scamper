@@ -1,7 +1,7 @@
 /*
  * libscamperctrl
  *
- * $Id: libscamperctrl.c,v 1.126 2026/09/26 08:42:29 mjl Exp $
+ * $Id: libscamperctrl.c,v 1.149 2026/12/13 04:39:47 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -89,6 +89,7 @@
 #endif
 
 #include "libscamperctrl.h"
+#include "libscamperctrl_int.h"
 #include "mjl_list.h"
 #include "mjl_splaytree.h"
 
@@ -279,28 +280,6 @@ struct scamper_vp
 #define SCAMPER_ATTP_FLAG_CYCLEID  0x02
 #define SCAMPER_ATTP_FLAG_PRIORITY 0x04
 
-#define MUX_HDRLEN             8 /* channel_id:4 + msglen:4 */
-
-#define MUX_VP_UPDATE          0 /* remoted --> client */
-#define MUX_VP_DEPART          1 /* remoted --> client */
-#define MUX_GO                 2 /* remoted --> client */
-#define MUX_CHANNEL_OPEN       3 /* remoted <-- client */
-#define MUX_CHANNEL_CLOSE      4 /* remoted <-> client */
-
-#define VP_ATTR_NAME           1
-#define VP_ATTR_ARRIVAL        2
-#define VP_ATTR_IPV4           3
-#define VP_ATTR_IPV4_ASN       4
-#define VP_ATTR_CC             5
-#define VP_ATTR_ST             6
-#define VP_ATTR_PLACE          7
-#define VP_ATTR_LATLONG        8
-#define VP_ATTR_SHORTNAME      9
-#define VP_ATTR_TAG           10
-#define VP_ATTR_IATA          11
-#define VP_ATTR_IPV6          12
-#define VP_ATTR_IPV6_ASN      13
-
 #define FD_TYPE_INST           0
 #define FD_TYPE_MUX            1
 
@@ -324,7 +303,7 @@ static void *malloc_zero_dm(size_t len, const char *file, const int line)
   return ptr;
 }
 
-int realloc_wrap(void **ptr, size_t len)
+static int realloc_wrap(void **ptr, size_t len)
 {
   void *tmp;
 
@@ -492,6 +471,24 @@ static int inet_fd(const struct sockaddr *sa, char *err, size_t errlen)
   return socket_invalid();
 }
 
+static char *tx_type_tostr(int type, char *buf, size_t len)
+{
+  static const char *t[] = {
+    NULL,
+    "attach",
+    "halt",
+    "task",
+    "done",
+    "muxvp-open",
+    "muxvp-close",
+  };
+  if(type >= (int)(sizeof(t) / sizeof(char *)) || type == 0)
+    snprintf(buf, len, "%u", type);
+  else
+    snprintf(buf, len, "%s", t[type]);
+  return buf;
+}
+
 static void tx_free(sc_tx_t *tx)
 {
   if(tx->task != NULL)
@@ -504,9 +501,33 @@ static void tx_free(sc_tx_t *tx)
   return;
 }
 
-static void tx_free_thunk(void *tx)
+static void tx_detach(sc_tx_t *tx)
 {
-  tx_free((sc_tx_t *)tx);
+  scamper_task_t *task;
+
+  tx->inst = NULL;
+  if((task = tx->task) != NULL)
+    {
+      task->flags &= ~(SCAMPER_TASK_FLAG_QUEUE | SCAMPER_TASK_FLAG_WAITOK);
+      task->inst = NULL;
+      tx->task = NULL; task->tx = NULL;
+      scamper_task_free(task);
+    }
+
+  return;
+}
+
+static void tx_free_detach(sc_tx_t *tx)
+{
+  tx->qdn = NULL;
+  tx_detach(tx);
+  tx_free(tx);
+  return;
+}
+
+static void tx_free_detach_thunk(void *tx)
+{
+  tx_free_detach((sc_tx_t *)tx);
   return;
 }
 
@@ -595,9 +616,8 @@ static int fd_write_tx(scamper_ctrl_t *ctrl, sc_fd_t *fdn, sc_tx_t *tx)
       dlist_head_pop(fdn->queue);
 
       task = tx->task;
-      if(tx->txtype == TX_TYPE_TASK)
+      if(tx->txtype == TX_TYPE_TASK && task != NULL)
 	{
-	  assert(task != NULL);
 	  assert((task->flags & SCAMPER_TASK_FLAG_QUEUE) != 0);
 	  assert((task->flags & SCAMPER_TASK_FLAG_WAITOK) == 0);
 	  task->flags &= (~SCAMPER_TASK_FLAG_QUEUE);
@@ -624,8 +644,12 @@ static int fd_write_tx(scamper_ctrl_t *ctrl, sc_fd_t *fdn, sc_tx_t *tx)
 	  return -1;
 	}
 
+      /* if txtype is task, and tx->task is null, then tx->inst is also null */
       if(tx->txtype == TX_TYPE_TASK)
-	task->flags |= SCAMPER_TASK_FLAG_WAITOK;
+	{
+	  assert(task != NULL);
+	  task->flags |= SCAMPER_TASK_FLAG_WAITOK;
+	}
     }
   else if(rc > 0)
     {
@@ -715,7 +739,7 @@ static void fd_free(sc_fd_t *fdn)
       fdn->un.mux->fdn = NULL;
     }
   if(fdn->queue != NULL)
-    dlist_free(fdn->queue);
+    dlist_free_cb(fdn->queue, tx_free_detach_thunk);
   if(socket_isvalid(fdn->fd))
     socket_close(fdn->fd);
   free(fdn);
@@ -833,7 +857,8 @@ static int attp_str_isvalid(const char *str)
   return 1;
 }
 
-static int attp_attach(const scamper_attp_t *attp, char *buf, size_t len)
+static int attp_attach(scamper_ctrl_t *ctrl, const scamper_attp_t *attp,
+		       char *buf, size_t len)
 {
   char cycleid[24], descr[128], listid[24], monitor[128], name[128];
   char priority[24];
@@ -870,11 +895,15 @@ static int attp_attach(const scamper_attp_t *attp, char *buf, size_t len)
 
   if(6 + strlen(cycleid) + strlen(descr) + strlen(listid) + strlen(monitor) +
      strlen(name) + strlen(priority) >= len)
-    return -1;
+    goto err;
 
   snprintf(buf, len, "attach%s%s%s%s%s%s",
 	   cycleid, descr, listid, monitor, name, priority);
   return 0;
+
+ err:
+  snprintf(ctrl->err, sizeof(ctrl->err), "could not form attach");
+  return -1;
 }
 
 static sc_tx_t *inst_tx(scamper_inst_t *inst, int type, const char *str)
@@ -905,6 +934,12 @@ static sc_tx_t *inst_tx(scamper_inst_t *inst, int type, const char *str)
     }
   else if(inst->type == SCAMPER_INST_TYPE_MUXVP)
     {
+      if(inst->mc == NULL)
+	{
+	  snprintf(inst->err, sizeof(inst->err), "channel is closed");
+	  goto err;
+	}
+
       fdn = inst->mc->mux->fdn;
       x = MUX_HDRLEN + len + 1;
       if((buf = malloc(x)) == NULL ||
@@ -942,9 +977,9 @@ static int inst_rx(scamper_inst_t *inst, uint8_t *buf, size_t len)
 {
   scamper_ctrl_t *ctrl = inst->ctrl;
   size_t i, j, s, x, enc, size, linelen;
-  char *start, *ptr, a, b, c, d;
+  char *start, *ptr, a, b, c, d, tmpbuf[20];
   uint8_t *tmp = NULL;
-  scamper_task_t fm;
+  scamper_task_t fm, *task;
   sc_tx_t *tx;
   long lo;
   int rc = -1;
@@ -1002,34 +1037,75 @@ static int inst_rx(scamper_inst_t *inst, uint8_t *buf, size_t len)
 			   "invalid ID number in OK");
 		  goto done;
 		}
+
+	      /* the ID value is for the task at the head of the waitok list */
 	      if((tx = slist_head_pop(inst->waitok)) == NULL)
 		{
 		  snprintf(ctrl->err, sizeof(ctrl->err), "no tx to pop");
 		  goto done;
 		}
 	      assert(tx->txtype == TX_TYPE_TASK);
-	      tx->task->id = lo;
-	      tx->task->flags &= (~SCAMPER_TASK_FLAG_WAITOK);
-	      tx->task->flags |= SCAMPER_TASK_FLAG_GOTID;
-	      assert(splaytree_find(inst->tasks, tx->task) == NULL);
-	      if(splaytree_insert(inst->tasks, tx->task) == NULL)
+	      task = tx->task;
+	      task->tx = NULL; tx->task = NULL;
+	      tx_free(tx);
+
+	      /* assign the ID value to the task now that we have it */
+	      task->id = lo;
+	      task->flags &= (~SCAMPER_TASK_FLAG_WAITOK);
+	      task->flags |= SCAMPER_TASK_FLAG_GOTID;
+	      assert(splaytree_find(inst->tasks, task) == NULL);
+	      if(splaytree_insert(inst->tasks, task) == NULL)
 		{
 		  snprintf(ctrl->err, sizeof(ctrl->err), "could not add task");
 		  goto done;
 		}
-	      tx->task->tx = NULL; tx->task = NULL;
-	      tx_free(tx);
+
+	      /*
+	       * if the user called scamper_task_halt() before we had the
+	       * id value assigned, send the halt message now.
+	       */
+	      if((task->flags & SCAMPER_TASK_FLAG_HALT) != 0)
+		{
+		  snprintf(tmpbuf, sizeof(tmpbuf), "halt %u", task->id);
+		  if(inst_tx(inst, TX_TYPE_HALT, tmpbuf) == NULL)
+		    {
+		      snprintf(ctrl->err, sizeof(ctrl->err),
+			       "could not queue deferred halt");
+		      goto done;
+		    }
+		  task->flags &= (~SCAMPER_TASK_FLAG_HALT);
+		  task->flags |= SCAMPER_TASK_FLAG_HALTED;
+		}
 	    }
 	  else if(strncasecmp(start, "OK", 2) == 0)
 	    {
-	      tx = slist_head_pop(inst->waitok);
-	      assert(tx->txtype != TX_TYPE_TASK);
+	      /*
+	       * we expect a tx object -- we should not get an OK for
+	       * no reason
+	       */
+	      if((tx = slist_head_pop(inst->waitok)) == NULL ||
+		 tx->txtype == TX_TYPE_TASK)
+		{
+		  /*
+		   * we should not pop a task -- we expect OK id-%d
+		   * for tasks.  if we do pop a task, call
+		   * tx_free_detach to clean up the task.  tx_free by
+		   * itself does not clean up an attached task.
+		   */
+		  if(tx != NULL) tx_free_detach(tx);
+		  snprintf(ctrl->err, sizeof(ctrl->err), "unexpected OK");
+		  goto done;
+		}
 	      tx_free(tx);
 	    }
 	  else if(strncasecmp(start, "ERR", 3) == 0)
 	    {
-	      tx = slist_head_pop(inst->waitok);
-	      assert(tx->txtype == TX_TYPE_TASK);
+	      if((tx = slist_head_pop(inst->waitok)) == NULL)
+		{
+		  snprintf(ctrl->err, sizeof(ctrl->err), "unexpected ERR");
+		  goto done;
+		}
+
 	      ptr = NULL; size = 0;
 	      if(start[3] == ' ' && start[4] != '\0')
 		{
@@ -1041,9 +1117,45 @@ static int inst_rx(scamper_inst_t *inst, uint8_t *buf, size_t len)
 		  else
 		    ptr = NULL;
 		}
-	      ctrl->cb(inst, SCAMPER_CTRL_TYPE_ERR, tx->task, ptr, size);
-	      scamper_task_free(tx->task); tx->task = NULL;
-	      ctrl->cb(inst, SCAMPER_CTRL_TYPE_MORE, NULL, NULL, 0);
+
+	      /*
+	       * this block handles task, attach, and done txtypes
+	       * explicitly.  we silently ignore halt txtypes, which
+	       * could occur when we send a halt for a command that
+	       * scamper has already completed, but not yet sent.
+	       */
+	      if(tx->txtype == TX_TYPE_TASK)
+		{
+		  /*
+		   * the task will not get an ID.  mark it done and
+		   * detach it from its instance, as the DATA path
+		   * does, and from the tx before releasing the
+		   * library's reference.
+		   */
+		  task = tx->task;
+		  task->flags &= (~SCAMPER_TASK_FLAG_WAITOK);
+		  task->flags |= SCAMPER_TASK_FLAG_DONE;
+		  task->inst = NULL;
+		  task->tx = NULL; tx->task = NULL;
+		  ctrl->cb(inst, SCAMPER_CTRL_TYPE_ERR, task, ptr, size);
+		  scamper_task_free(task);
+		  ctrl->cb(inst, SCAMPER_CTRL_TYPE_MORE, NULL, NULL, 0);
+		}
+	      else if(tx->txtype == TX_TYPE_ATTACH ||
+		      tx->txtype == TX_TYPE_DONE)
+		{
+		  if(ptr != NULL)
+		    snprintf(ctrl->err, sizeof(ctrl->err),
+			     "unexpected ERR for %s: %s",
+			     tx_type_tostr(tx->txtype, tmpbuf, sizeof(tmpbuf)),
+			     ptr);
+		  else
+		    snprintf(ctrl->err, sizeof(ctrl->err),
+			     "unexpected ERR for %s",
+			     tx_type_tostr(tx->txtype, tmpbuf, sizeof(tmpbuf)));
+		  tx_free(tx);
+		  goto done;
+		}
 	      tx_free(tx);
 	    }
 	  else if(strncasecmp(start, "DATA ", 5) == 0)
@@ -1270,11 +1382,40 @@ static int inst_set_fd(scamper_inst_t *inst, int *fd)
   if((ctrl->flags & SCAMPER_CTRL_FLAG_INWAIT) == 0 &&
      fd_set_read(ctrl, inst->fdn) != 0)
     {
-      snprintf(ctrl->err, sizeof(ctrl->err), "could not set read");
+      snprintf(ctrl->err, sizeof(ctrl->err), "could not set read on inst");
       return -1;
     }
 
   return 0;
+}
+
+static void mux_queue_purge(sc_fd_t *fdn, scamper_inst_t *inst)
+{
+  dlist_node_t *dn, *next;
+  sc_tx_t *tx;
+
+  for(dn = dlist_head_node(fdn->queue); dn != NULL; dn = next)
+    {
+      next = dlist_node_next(dn);
+      tx = dlist_node_item(dn);
+      if(tx->inst != inst)
+	continue;
+
+      /*
+       * A partly sent mux frame must remain in the stream so that the
+       * stream stays synchronized.  Detach it from the instance, then
+       * let fd_write_tx free it once sending completes.
+       */
+      if(tx->off > 0)
+        {
+          tx_detach(tx);
+          continue;
+        }
+
+      dlist_node_pop(fdn->queue, dn);
+      tx_free_detach(tx);
+    }
+  return;
 }
 
 static void inst_remove(scamper_inst_t *inst)
@@ -1292,7 +1433,12 @@ static void inst_remove(scamper_inst_t *inst)
     {
       assert(inst->type == SCAMPER_INST_TYPE_MUXVP);
       assert(inst->mc->inst == NULL || inst->mc->inst == inst);
-      inst->mc->inst = NULL;
+      if(inst->mc->mux != NULL && inst->mc->mux->fdn != NULL)
+	mux_queue_purge(inst->mc->mux->fdn, inst);
+      if(inst->mc->cdn != NULL)
+	dlist_node_pop(inst->mc->mux->channels, inst->mc->cdn);
+      free(inst->mc);
+      inst->mc = NULL;
     }
   if(inst->idn != NULL)
     {
@@ -1303,7 +1449,7 @@ static void inst_remove(scamper_inst_t *inst)
     }
   if(inst->waitok != NULL)
     {
-      slist_free_cb(inst->waitok, tx_free_thunk);
+      slist_free_cb(inst->waitok, tx_free_detach_thunk);
       inst->waitok = NULL;
     }
   if(inst->tasks != NULL)
@@ -1560,19 +1706,25 @@ static int mux_channel_eof(scamper_mux_t *mux, const uint8_t *buf, size_t len)
     return 0;
 
   inst = mc->inst;
-  ctrl = inst->ctrl;
 
   /* remove the sc_muxchan_t from the channel list */
   if(mc->cdn != NULL)
     dlist_node_pop(mux->channels, mc->cdn);
   if(mc->inst != NULL)
     {
+      if(mux->fdn != NULL)
+	mux_queue_purge(mux->fdn, mc->inst);
       assert(mc->inst->mc == NULL || mc->inst->mc == mc);
       mc->inst->mc = NULL;
     }
   free(mc); mc = NULL;
 
+  /* no instance to signal eof to */
+  if(inst == NULL)
+    return 0;
+
   /* signal eof */
+  ctrl = inst->ctrl;
   ctrl->cb(inst, SCAMPER_CTRL_TYPE_EOF, NULL, NULL, 0);
   if(inst->list == ctrl->insts)
     {
@@ -1900,7 +2052,8 @@ scamper_task_t *scamper_inst_do(scamper_inst_t *inst, const char *str, void *p)
   if(task_set_str(inst, task, str) != 0 ||
      (tx = inst_tx(inst, TX_TYPE_TASK, task->str)) == NULL)
     {
-      free(task);
+      /* call scamper_task_free so that task->str is freed */
+      scamper_task_free(task);
       return NULL;
     }
 
@@ -1947,10 +2100,15 @@ int scamper_task_halt(scamper_task_t *task)
 	dlist_node_pop(inst->mc->mux->fdn->queue, task->tx->qdn);
       task->tx->qdn = NULL;
       task->flags &= (~SCAMPER_TASK_FLAG_QUEUE);
+      task->flags |= SCAMPER_TASK_FLAG_HALTED;
       tx_free(task->tx); task->tx = NULL;
       scamper_task_free(task);
       return 0;
     }
+
+  /* only send halt command once */
+  if(task->flags & (SCAMPER_TASK_FLAG_HALT | SCAMPER_TASK_FLAG_HALTED))
+    return 0;
 
   /*
    * if the task has been passed to scamper but we don't yet have an
@@ -1967,6 +2125,7 @@ int scamper_task_halt(scamper_task_t *task)
   if(inst_tx(inst, TX_TYPE_HALT, buf) == NULL)
     return -1;
   task->flags |= SCAMPER_TASK_FLAG_HALTED;
+
   return 0;
 }
 
@@ -2195,11 +2354,8 @@ scamper_inst_t *scamper_inst_inet(scamper_ctrl_t *ctrl,
   SOCKET fd = INVALID_SOCKET;
 #endif
 
-  if(attp_attach(attp, attp_buf, sizeof(attp_buf)) != 0)
-    {
-      snprintf(ctrl->err, sizeof(ctrl->err), "could not form attach");
-      goto err;
-    }
+  if(attp_attach(ctrl, attp, attp_buf, sizeof(attp_buf)) != 0)
+    goto err;
 
   /* form the name of the instance based on address / port */
   if(addr == NULL)
@@ -2233,23 +2389,13 @@ scamper_inst_t *scamper_inst_inet(scamper_ctrl_t *ctrl,
   return NULL;
 }
 
-scamper_inst_t *scamper_inst_unix(scamper_ctrl_t *ctrl,
-				  const scamper_attp_t *attp,
-				  const char *path)
-{
 #ifdef HAVE_SOCKADDR_UN
+static scamper_inst_t *inst_unix(scamper_ctrl_t *ctrl, const char *attp_buf,
+				 const char *path, int fd)
+{
   scamper_inst_t *inst = NULL;
-  char attp_buf[512];
-  int fd = -1;
 
-  if(attp_attach(attp, attp_buf, sizeof(attp_buf)) != 0)
-    {
-      snprintf(ctrl->err, sizeof(ctrl->err), "could not form attach");
-      goto err;
-    }
-
-  if((fd = unix_fd(path, ctrl->err, sizeof(ctrl->err))) == -1 ||
-     fd_nonblock(fd, ctrl->err, sizeof(ctrl->err)) != 0 ||
+  if(fd_nonblock(fd, ctrl->err, sizeof(ctrl->err)) != 0 ||
      (inst = inst_alloc(ctrl, SCAMPER_INST_TYPE_UNIX, path)) == NULL ||
      inst_set_fd(inst, &fd) != 0 ||
      inst_tx(inst, TX_TYPE_ATTACH, attp_buf) == NULL)
@@ -2260,11 +2406,38 @@ scamper_inst_t *scamper_inst_unix(scamper_ctrl_t *ctrl,
  err:
   if(fd != -1) close(fd);
   if(inst != NULL) inst_free(inst);
+  return NULL;
+}
+#endif
+
+scamper_inst_t *scamper_inst_unix(scamper_ctrl_t *ctrl,
+				  const scamper_attp_t *attp,
+				  const char *path)
+{
+#ifdef HAVE_SOCKADDR_UN
+  char attp_buf[512];
+  int fd = -1;
+  if(attp_attach(ctrl, attp, attp_buf, sizeof(attp_buf)) != 0 ||
+     (fd = unix_fd(path, ctrl->err, sizeof(ctrl->err))) == -1)
+    return NULL;
+  return inst_unix(ctrl, attp_buf, path, fd);
 #else
   snprintf(ctrl->err, sizeof(ctrl->err), "no sockaddr_un");
 #endif
   return NULL;
 }
+
+#if defined(TEST_LIBSCAMPERCTRL) && defined(HAVE_SOCKADDR_UN)
+scamper_inst_t *scamper_inst_unix_fd(scamper_ctrl_t *ctrl,
+				     const scamper_attp_t *attp,
+				     const char *path, int fd)
+{
+  char attp_buf[512];
+  if(attp_attach(ctrl, attp, attp_buf, sizeof(attp_buf)) != 0)
+    return NULL;
+  return inst_unix(ctrl, attp_buf, path, fd);
+}
+#endif /* TEST_LIBSCAMPERCTRL and HAVE_SOCKADDR_UN */
 
 scamper_inst_t *scamper_inst_remote(scamper_ctrl_t *ctrl, const char *path)
 {
@@ -2393,7 +2566,8 @@ static int ctrl_wait_done(scamper_ctrl_t *ctrl, int rc)
 	  if(INST_HAS_FDN(inst) &&
 	     fd_set_read(ctrl, inst->fdn) != 0 && rc == 0)
 	    {
-	      snprintf(ctrl->err, sizeof(ctrl->err), "could not set read");
+	      snprintf(ctrl->err, sizeof(ctrl->err),
+		       "could not set read on inst");
 	      rc = -1;
 	    }
 	}
@@ -2515,6 +2689,12 @@ static scamper_mux_t *ctrl_mux_go(scamper_ctrl_t *ctrl, SOCKET fd)
   fdn->fdtype = FD_TYPE_MUX;
   fdn->un.mux = mux;
 
+  if(fd_set_read(ctrl, fdn) != 0)
+    {
+      snprintf(ctrl->err, sizeof(ctrl->err), "could not set read on mux");
+      goto err;
+    }
+
   if(dlist_tail_push(ctrl->muxs, mux) == NULL)
     {
       snprintf(ctrl->err, sizeof(ctrl->err), "could not add to mux list");
@@ -2575,6 +2755,13 @@ scamper_mux_t *scamper_mux_add(scamper_ctrl_t *ctrl, const char *path)
     return NULL;
   return ctrl_mux_go(ctrl, fd);
 }
+
+#ifdef TEST_LIBSCAMPERCTRL
+scamper_mux_t *scamper_mux_add_fd(scamper_ctrl_t *ctrl, int fd)
+{
+  return ctrl_mux_go(ctrl, fd);
+}
+#endif /* TEST_LIBSCAMPERCTRL */
 
 void scamper_vp_free(scamper_vp_t *vp)
 {
@@ -3202,6 +3389,13 @@ void scamper_attp_listid_set(scamper_attp_t *attp, uint32_t list_id)
   return;
 }
 
+#ifdef TEST_LIBSCAMPERCTRL
+uint32_t scamper_attp_listid_get(const scamper_attp_t *attp)
+{
+  return attp->l_id;
+}
+#endif /* TEST_LIBSCAMPERCTRL */
+
 int scamper_attp_listname_set(scamper_attp_t *attp, char *list_name)
 {
   char *tmp;
@@ -3213,6 +3407,13 @@ int scamper_attp_listname_set(scamper_attp_t *attp, char *list_name)
   attp->l_name = tmp;
   return 0;
 }
+
+#ifdef TEST_LIBSCAMPERCTRL
+const char *scamper_attp_listname_get(const scamper_attp_t *attp)
+{
+  return attp->l_name;
+}
+#endif /* TEST_LIBSCAMPERCTRL */
 
 int scamper_attp_listdescr_set(scamper_attp_t *attp, char *list_descr)
 {
@@ -3226,6 +3427,13 @@ int scamper_attp_listdescr_set(scamper_attp_t *attp, char *list_descr)
   return 0;
 }
 
+#ifdef TEST_LIBSCAMPERCTRL
+const char *scamper_attp_listdescr_get(const scamper_attp_t *attp)
+{
+  return attp->l_descr;
+}
+#endif /* TEST_LIBSCAMPERCTRL */
+
 int scamper_attp_listmonitor_set(scamper_attp_t *attp, char *list_monitor)
 {
   char *tmp;
@@ -3238,6 +3446,13 @@ int scamper_attp_listmonitor_set(scamper_attp_t *attp, char *list_monitor)
   return 0;
 }
 
+#ifdef TEST_LIBSCAMPERCTRL
+const char *scamper_attp_listmonitor_get(const scamper_attp_t *attp)
+{
+  return attp->l_monitor;
+}
+#endif /* TEST_LIBSCAMPERCTRL */
+
 void scamper_attp_cycleid_set(scamper_attp_t *attp, uint32_t cycle_id)
 {
   attp->flags |= SCAMPER_ATTP_FLAG_CYCLEID;
@@ -3245,12 +3460,26 @@ void scamper_attp_cycleid_set(scamper_attp_t *attp, uint32_t cycle_id)
   return;
 }
 
+#ifdef TEST_LIBSCAMPERCTRL
+uint32_t scamper_attp_cycleid_get(const scamper_attp_t *attp)
+{
+  return attp->c_id;
+}
+#endif /* TEST_LIBSCAMPERCTRL */
+
 void scamper_attp_priority_set(scamper_attp_t *attp, uint32_t priority)
 {
   attp->flags |= SCAMPER_ATTP_FLAG_PRIORITY;
   attp->priority = priority;
   return;
 }
+
+#ifdef TEST_LIBSCAMPERCTRL
+uint32_t scamper_attp_priority_get(const scamper_attp_t *attp)
+{
+  return attp->priority;
+}
+#endif /* TEST_LIBSCAMPERCTRL */
 
 void scamper_attp_free(scamper_attp_t *attp)
 {

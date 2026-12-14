@@ -1,7 +1,7 @@
 /*
  * sc_radargun : scamper driver to do radargun-style probing.
  *
- * $Id: sc_radargun.c,v 1.29 2026/09/10 03:41:24 mjl Exp $
+ * $Id: sc_radargun.c,v 1.33 2026/11/08 08:52:14 mjl Exp $
  *
  * Copyright (C) 2014      The Regents of the University of California
  * Copyright (C) 2016      The University of Waikato
@@ -425,7 +425,7 @@ static int check_options(int argc, char *argv[])
       return 0;
     }
 
-  if((options & (OPT_ADDRFILE|OPT_OUTFILE)) == 0 ||
+  if((options & (OPT_ADDRFILE|OPT_OUTFILE)) != (OPT_ADDRFILE|OPT_OUTFILE) ||
      (options & (OPT_PORT|OPT_UNIX)) == 0 ||
      (options & (OPT_PORT|OPT_UNIX)) == (OPT_PORT|OPT_UNIX))
     {
@@ -1432,10 +1432,12 @@ static int do_files(void)
 static void ctrlcb(scamper_inst_t *inst, uint8_t type, scamper_task_t *task,
 		   const void *data, size_t len)
 {
-  scamper_ping_t *ping = NULL;
-  scamper_dealias_t *dealias = NULL;
+  scamper_ping_t *ping;
+  scamper_dealias_t *dealias;
   uint16_t obj_type;
   void *obj_data;
+
+  gettimeofday_wrap(&now);
 
   if(type == SCAMPER_CTRL_TYPE_MORE)
     {
@@ -1500,8 +1502,6 @@ static void ctrlcb(scamper_inst_t *inst, uint8_t type, scamper_task_t *task,
 
  err:
   error = 1;
-  if(dealias != NULL) scamper_dealias_free(dealias);
-  if(ping != NULL) scamper_ping_free(ping);
   return;
 }
 
@@ -2129,10 +2129,13 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
   if(options & OPT_DUMP)
-    return do_dump();
+    return do_dump() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
-  return do_probing();
+  return do_probing() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ err:
+  return EXIT_FAILURE;
 }

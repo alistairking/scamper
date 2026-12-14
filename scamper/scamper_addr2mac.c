@@ -1,7 +1,7 @@
 /*
  * scamper_addr2mac.c: handle a cache of IP to MAC address mappings
  *
- * $Id: scamper_addr2mac.c,v 1.53 2026/06/27 04:02:07 mjl Exp $
+ * $Id: scamper_addr2mac.c,v 1.54 2026/10/26 21:09:55 mjl Exp $
  *
  * Copyright (C) 2005-2006 Matthew Luckie
  * Copyright (C) 2006-2011 The University of Waikato
@@ -270,7 +270,8 @@ static int addr2mac_init_linux()
   struct msghdr      msg;
   struct iovec       iov;
   struct timeval     tv;
-  pid_t              pid;
+  uint32_t           pid;
+  socklen_t          sl;
   uint8_t            buf[16384];
   ssize_t            ssize;
   ssize_t            len;
@@ -279,7 +280,22 @@ static int addr2mac_init_linux()
   void              *ip, *mac;
   int                iptype;
 
-  pid = getpid();
+  if((fd = socket(PF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE)) == -1)
+    {
+      printerror(__func__, "could not open netlink");
+      goto err;
+    }
+
+  sl = sizeof(snl);
+  memset(&snl, 0, sl);
+  snl.nl_family = AF_NETLINK;
+  if(bind(fd, (struct sockaddr *)&snl, sl) != 0 ||
+     getsockname(fd, (struct sockaddr *)&snl, &sl) != 0)
+    {
+      printerror(__func__, "could not bind netlink");
+      goto err;
+    }
+  pid = snl.nl_pid;
 
   memset(buf, 0, sizeof(buf));
   nlmsg = (struct nlmsghdr *)buf;
@@ -291,12 +307,6 @@ static int addr2mac_init_linux()
 
   ndmsg = NLMSG_DATA(nlmsg);
   ndmsg->ndm_family = AF_UNSPEC;
-
-  if((fd = socket(PF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE)) == -1)
-    {
-      printerror(__func__, "could not open netlink");
-      goto err;
-    }
 
   len = nlmsg->nlmsg_len;
   if((ssize = send(fd, buf, len, 0)) < len)
@@ -332,7 +342,7 @@ static int addr2mac_init_linux()
       nlmsg = (struct nlmsghdr *)buf;
       while(NLMSG_OK(nlmsg, len))
 	{
-	  if(nlmsg->nlmsg_pid != (uint32_t)pid || nlmsg->nlmsg_seq != 0)
+	  if(nlmsg->nlmsg_pid != pid || nlmsg->nlmsg_seq != 0)
 	    {
 	      goto skip;
 	    }

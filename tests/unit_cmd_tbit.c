@@ -1,7 +1,7 @@
 /*
  * unit_cmd_tbit : unit tests for tbit commands
  *
- * $Id: unit_cmd_tbit.c,v 1.4 2025/05/02 04:39:00 mjl Exp $
+ * $Id: unit_cmd_tbit.c,v 1.5 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -45,6 +45,11 @@ typedef struct sc_test
 
 scamper_addrcache_t *addrcache = NULL;
 
+static int isnull(const scamper_tbit_t *in)
+{
+  return (in == NULL) ? 0 : -1;
+}
+
 static int notnull(const scamper_tbit_t *in)
 {
   if(in == NULL)
@@ -56,11 +61,42 @@ static int check_http(const scamper_tbit_t *in, uint8_t type,
 		      const char *host, const char *file)
 {
   scamper_tbit_app_http_t *http;
+  const char *http_host, *http_file;
   if(scamper_tbit_app_proto_get(in) != SCAMPER_TBIT_APP_HTTP ||
      (http = scamper_tbit_app_http_get(in)) == NULL ||
      scamper_tbit_app_http_type_get(http) != type ||
-     strcmp(scamper_tbit_app_http_host_get(http), "www.example.com") != 0 ||
-     strcmp(scamper_tbit_app_http_file_get(http), "/") != 0)
+     (http_host = scamper_tbit_app_http_host_get(http)) == NULL ||
+     strcmp(http_host, host) != 0 ||
+     (http_file = scamper_tbit_app_http_file_get(http)) == NULL ||
+     strcmp(http_file, file) != 0)
+    return -1;
+  return 0;
+}
+
+static int pmtud_mss_500_mtu_1280(const scamper_tbit_t *in)
+{
+  scamper_tbit_pmtud_t *pmtud;
+  if(in == NULL ||
+     scamper_tbit_type_get(in) != SCAMPER_TBIT_TYPE_PMTUD ||
+     scamper_tbit_client_mss_get(in) != 500 ||
+     (pmtud = scamper_tbit_pmtud_get(in)) == NULL ||
+     scamper_tbit_pmtud_mtu_get(pmtud) != 1280 ||
+     check_http(in, SCAMPER_TBIT_APP_HTTP_TYPE_HTTP,
+                "www.example.com", "/") != 0)
+    return -1;
+  return 0;
+}
+
+static int pmtud_mtu_1280(const scamper_tbit_t *in)
+{
+  scamper_tbit_pmtud_t *pmtud;
+  if(in == NULL ||
+     scamper_tbit_type_get(in) != SCAMPER_TBIT_TYPE_PMTUD ||
+     scamper_tbit_client_mss_get(in) != 0 ||
+     (pmtud = scamper_tbit_pmtud_get(in)) == NULL ||
+     scamper_tbit_pmtud_mtu_get(pmtud) != 1280 ||
+     check_http(in, SCAMPER_TBIT_APP_HTTP_TYPE_HTTP,
+                "www.example.com", "/") != 0)
     return -1;
   return 0;
 }
@@ -140,6 +176,13 @@ int main(int argc, char *argv[])
     {"-t pmtud -U 55 -O blackhole -u http://www.example.com/ -s 45678 -m 1460 -M 1280 192.0.2.1", notnull},
     {"-t pmtud -P 192.0.2.1 -u http://www.example.com/ -s 45678 -m 1460 -M 1280 192.0.2.1", notnull},
     {"-t sack-rcvr -u http://www.example.com/ -s 45678 192.0.2.1", notnull},
+    {"-t unsupported 192.0.2.1", isnull},
+    {"-t pmtud -m 500 -M 1280 -u http://www.example.com/ 192.0.2.1",
+     pmtud_mss_500_mtu_1280},
+    {"-t pmtud -M 1280 -u http://www.example.com/ 192.0.2.1",
+     pmtud_mtu_1280},
+    {"-t null -O unknown -u http://www.example.com/ 192.0.2.1", isnull},
+    {"-t null -w 15 -u http://www.example.com/ 192.0.2.1", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];

@@ -1,7 +1,7 @@
 /*
  * sc_ipiddump
  *
- * $Id: sc_ipiddump.c,v 1.29 2025/05/01 02:58:04 mjl Exp $
+ * $Id: sc_ipiddump.c,v 1.30 2026/11/05 07:02:03 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -508,7 +508,7 @@ int main(int argc, char *argv[])
 #endif
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
   /* ask for specific measurement types */
   typec = 0;
@@ -518,10 +518,10 @@ int main(int argc, char *argv[])
     types[typec++] = SCAMPER_FILE_OBJ_TRACE;
 
   if((filter = scamper_file_filter_alloc(types, typec)) == NULL)
-    return -1;
+    goto err;
 
   if((list = slist_alloc()) == NULL)
-    return -1;
+    goto err;
 
   for(i=0; i<filelist_len; i++)
     {
@@ -530,7 +530,7 @@ int main(int argc, char *argv[])
 	  if(stdin_used == 1)
 	    {
 	      fprintf(stderr, "stdin already used\n");
-	      return -1;
+	      goto err;
 	    }
 	  stdin_used++;
 	  file = scamper_file_openfd(STDIN_FILENO, "-", 'r', "warts");
@@ -561,5 +561,8 @@ int main(int argc, char *argv[])
     }
   slist_free(list); list = NULL;
 
-  return 0;
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }

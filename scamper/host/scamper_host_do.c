@@ -1,7 +1,7 @@
 /*
  * scamper_host_do
  *
- * $Id: scamper_host_do.c,v 1.107 2026/09/02 04:36:10 mjl Exp $
+ * $Id: scamper_host_do.c,v 1.108 2026/10/29 20:59:14 mjl Exp $
  *
  * Copyright (C) 2018-2026 Matthew Luckie
  *
@@ -1204,7 +1204,7 @@ static int embed_mqtypes(const scamper_host_t *host, uint8_t *buf, size_t len)
   uint8_t i;
 
   /* make sure space left */
-  if(len < 2 + ((size_t)host->mqtypec * 2))
+  if(len < 4 + ((size_t)host->mqtypec * 2))
     return -1;
 
   off = 0;

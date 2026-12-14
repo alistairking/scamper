@@ -3,7 +3,7 @@
  *
  * This is a utility program to concatenate warts data files together.
  *
- * $Id: sc_wartscat.c,v 1.48 2024/03/04 01:52:23 mjl Exp $
+ * $Id: sc_wartscat.c,v 1.49 2026/11/05 06:45:19 mjl Exp $
  *
  * Copyright (C) 2007-2011 The University of Waikato
  * Copyright (C) 2022-2023 Matthew Luckie
@@ -601,12 +601,12 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) == -1)
-    return -1;
+    goto err;
 
   if((filter = scamper_file_filter_alloc(filter_types, filter_cnt)) == NULL)
     {
       fprintf(stderr, "could not allocate filter\n");
-      return -1;
+      goto err;
     }
 
   if(options & OPT_SORT)
@@ -614,5 +614,8 @@ int main(int argc, char *argv[])
   else
     rc = simple_cat();
 
-  return rc;
+  return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ err:
+  return EXIT_FAILURE;
 }

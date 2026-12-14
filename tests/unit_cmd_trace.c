@@ -1,7 +1,7 @@
 /*
  * unit_cmd_trace : unit tests for trace commands
  *
- * $Id: unit_cmd_trace.c,v 1.14 2025/05/02 04:39:00 mjl Exp $
+ * $Id: unit_cmd_trace.c,v 1.15 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -132,6 +132,15 @@ static int loops_4(scamper_trace_t *trace)
   if(trace == NULL ||
      check_wait_probe_def(trace) != 0 || check_wait_timeout_def(trace) != 0 ||
      scamper_trace_loops_get(trace) != 4)
+    return -1;
+  return 0;
+}
+
+static int loops_0(scamper_trace_t *trace)
+{
+  if(trace == NULL ||
+     check_wait_probe_def(trace) != 0 || check_wait_timeout_def(trace) != 0 ||
+     scamper_trace_loops_get(trace) != 0)
     return -1;
   return 0;
 }
@@ -360,6 +369,13 @@ int main(int argc, char *argv[])
     {"-w 1 -W 69 192.0.2.1", wait_1_waitprobe_69},
     {"-W 0 192.0.2.1", waitprobe_0},
     {"-z 192.0.2.5 -z 192.0.2.8 192.0.2.1", notnull},
+    {"-d 0 192.0.2.1", isnull},
+    {"-G 4 192.0.2.1", isnull},
+    {"-l 0 192.0.2.1", loops_0},
+    {"-m 256 192.0.2.1", isnull},
+    {"-P unsupported 192.0.2.1", isnull},
+    {"-p 123 192.0.2.1", isnull},
+    {"-S 192.0.2.1 -S 192.0.2.2 192.0.2.1", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];

@@ -2,7 +2,7 @@
 #
 # process source code looking for #ifdef-related bugs.
 #
-# $Id: check-ifdef.pl,v 1.17 2026/07/13 09:24:57 mjl Exp $
+# $Id: check-ifdef.pl,v 1.19 2026/11/08 04:33:56 mjl Exp $
 
 use strict;
 use warnings;
@@ -26,7 +26,7 @@ $defs{$_} = 0 foreach (
     "IP_RECVDSTADDR", "IP_SENDSRCADDR", "IP_RECVTOS", "IP_RECVTTL",
     "MJLHEAP_DEBUG", "MJLLIST_DEBUG", "MJLSPLAYTREE_DEBUG",
     "O_NONBLOCK", "PCRE_STUDY_JIT_COMPILE", "RTF_LLINFO",
-    "SIGCHLD", "SIGPIPE",
+    "SIGPIPE",
     "SKF_AD_HATYPE",
     "SOURCES_DEBUG",
     "SO_TIMESTAMP",
@@ -47,7 +47,8 @@ $defs{$_} = 0 foreach (
     "FUZZ_STING", "FUZZ_TBIT", "FUZZ_TRACE", "FUZZ_TRACELB",
     "FUZZ_UDPPROBE", "TEST_DL_PARSE_ARP", "TEST_DL_PARSE_IP",
     "TEST_HOST_RR_LIST", "TEST_DL_FILTER_COMPILE", "TEST_RXIFD_H3_REQUEST",
-    "TEST_ICMP4_PARSE", "TEST_ICMP6_PARSE", "TEST_PROBE_BUILD"
+    "TEST_ICMP4_PARSE", "TEST_ICMP6_PARSE", "TEST_PROBE_BUILD",
+    "TEST_LIBSCAMPERCTRL"
     );
 
 my %hdrdefs;

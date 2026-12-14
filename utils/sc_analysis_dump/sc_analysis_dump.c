@@ -1,7 +1,7 @@
 /*
  * sc_analysis_dump
  *
- * $Id: sc_analysis_dump.c,v 1.83 2025/05/01 02:58:04 mjl Exp $
+ * $Id: sc_analysis_dump.c,v 1.84 2026/11/05 06:53:24 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -937,19 +937,16 @@ int main(int argc, char *argv[])
   out = stdout;
 
   if(check_options(argc, argv) == -1)
-    {
-      return -1;
-    }
+    goto err;
+
   if(options & OPT_HELP)
     {
       print_help();
-      return 0;
+      goto done;
     }
 
   if((filter = scamper_file_filter_alloc(&type, 1)) == NULL)
-    {
-      return -1;
-    }
+    goto err;
 
   if((options & OPT_HIDECOMMENTS) == 0)
     {
@@ -989,5 +986,9 @@ int main(int argc, char *argv[])
 
   scamper_file_filter_free(filter);
 
-  return 0;
+ done:
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }

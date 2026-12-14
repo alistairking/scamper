@@ -1,7 +1,7 @@
 /*
  * unit_cmd_sting : unit tests for sting commands
  *
- * $Id: unit_cmd_sting.c,v 1.5 2025/05/02 04:39:00 mjl Exp $
+ * $Id: unit_cmd_sting.c,v 1.6 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -132,6 +132,10 @@ int main(int argc, char *argv[])
     {"-m 69ms 192.0.2.1", m69},
     {"-m 0ms 192.0.2.1", isnull},
     {"-m 1.1s 192.0.2.1", isnull},
+    {"-c 1 192.0.2.1", isnull},
+    {"-c 65536 192.0.2.1", isnull},
+    {"-f 0 192.0.2.1", isnull},
+    {"-f 4 192.0.2.1", isnull},
     {"192.0.2.1", defaults},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);

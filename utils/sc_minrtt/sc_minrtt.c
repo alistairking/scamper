@@ -1,7 +1,7 @@
 /*
  * sc_minrtt: dump RTT values by node for use by sc_hoiho
  *
- * $Id: sc_minrtt.c,v 1.32 2026/07/25 02:06:29 mjl Exp $
+ * $Id: sc_minrtt.c,v 1.50 2026/12/13 20:53:29 mjl Exp $
  *
  *         Matthew Luckie
  *         mjl@luckie.org.nz
@@ -52,9 +52,11 @@
 #include "scamper_list.h"
 #include "scamper_ping.h"
 #include "scamper_dealias.h"
+#include "scamper_trace.h"
 #include "scamper_file.h"
 #include "mjl_list.h"
 #include "mjl_splaytree.h"
+#include "mjl_splaytree_to_list.h"
 #include "mjl_prefixtree.h"
 #include "mjl_threadpool.h"
 #include "mjl_heap.h"
@@ -71,6 +73,9 @@
 #define OPT_RTRFILE     0x0100
 #define OPT_BATCHC      0x0200
 #define OPT_ANYCASTFILE 0x0400
+#define OPT_OPTIONS     0x0800
+#define OPT_IMPORTFILE  0x1000
+#define OPT_DRYRUN      0x2000
 
 #ifdef PACKAGE_VERSION
 #define OPT_VERSION     0x8000
@@ -80,6 +85,11 @@
 #define RTT_METHOD_ICMP_ECHO  1
 #define RTT_METHOD_UDP        2
 #define RTT_METHOD_TCP_ACK_SP 3
+
+/* RTTs from traceroutes */
+#define RTT_METHOD_TTLEXP     4
+
+#define RTT_METHOD_MAX        4
 
 /*
  * blob size consists of 150 samples and a 2 byte index.  each sample
@@ -117,8 +127,8 @@ struct sc_vp
   double          lat, lng;   /* lag / lng */
   double          latr, lngr; /* radians */
   uint8_t         loc;
-  uint8_t         bad[4][256];
-  sc_vpmeth_t     meth[4];
+  uint8_t         bad[RTT_METHOD_MAX+1][256];
+  sc_vpmeth_t     meth[RTT_METHOD_MAX+1];
 };
 
 typedef struct sc_sample
@@ -163,15 +173,31 @@ typedef struct sc_filedata
 {
   slist_t        *samples;
   sc_vp_t        *vp;
-  uint32_t        runlens[4][256];
+  uint32_t        runlens[4][256]; /* not using RTT_METHOD_MAX */
   char           *filename;
 } sc_filedata_t;
 
-typedef struct sc_fdheap
+typedef struct sc_sampleheap
 {
   scamper_addr_t *addr;
-  sc_filedata_t  *fd;
-} sc_fdheap_t;
+  slist_t        *samples;
+} sc_sampleheap_t;
+
+typedef struct sc_filesort
+{
+  char           *filename; /* pointer into import_files */
+  char           *nopath;   /* filename without path, points into filename */
+  char           *vpname;   /* VP name extracted by regex, allocated */
+} sc_filesort_t;
+
+typedef struct sc_vpdata
+{
+  sc_vp_t        *vp;
+  slist_t        *filenames;
+  slist_t        *filedata;
+  splaytree_t    *samples;
+  int             done;
+} sc_vpdata_t;
 
 static uint32_t        options  = 0;
 static splaytree_t    *dst_tree = NULL;
@@ -184,8 +210,6 @@ static int             vp_c     = 0;
 static const char     *dbfile   = NULL;
 static sqlite3        *db       = NULL;
 static const char     *vp_regex = NULL;
-static char          **opt_args = NULL;
-static int             opt_argc = 0;
 static threadpool_t   *tp       = NULL;
 static long            threadc  = -1;
 static long            batchc   = -1;
@@ -193,7 +217,9 @@ static const char     *vplocfile = NULL;
 static const char     *anycastfile = NULL;
 static int             proc_x   = 0;
 static const char     *rtrfile  = NULL;
+static slist_t        *import_files = NULL;
 static int             import_ok = 1;
+static int             opt_ttlexp = 0;
 static uint8_t        *blob_buf = NULL;
 static uint16_t        blob_buflen = 0;
 
@@ -240,8 +266,9 @@ static void usage(uint32_t opt_mask)
     "usage: sc_minrtt [-c] [-d db-file]\n"
     "\n");
   fprintf(stderr,
-    "       sc_minrtt [-i] [-b batchc] [-d db-file] [-R regex]%s\n"
-    "                 in1.warts .. inN.warts\n"
+    "       sc_minrtt [-i] [-b batchc] [-d db-file] [-f import-file]\n"
+    "                 [-n] [-O option] [-R regex]%s\n"
+    "                 [in1.warts .. inN.warts]\n"
     "\n", t);
   fprintf(stderr,
     "       sc_minrtt [-p process-mode] [-a anycast-file] [-d db-file]\n"
@@ -254,19 +281,34 @@ static void usage(uint32_t opt_mask)
   return;
 }
 
+static int importfile_line(char *line, void *param)
+{
+  char *dup;
+  if(line[0] == '\0' || line[0] == '#')
+    return 0;
+  if((dup = strdup(line)) == NULL)
+    return -1;
+  if(slist_tail_push((slist_t *)param, dup) == NULL)
+    {
+      free(dup);
+      return -1;
+    }
+  return 0;
+}
+
 static int check_options(int argc, char *argv[])
 {
-  char opts[32], *opt_batchc = NULL;
+  char opts[32], *opt_batchc = NULL, *opt_import = NULL, **opt_args;
+  int i, ch, opt_argc;
   size_t off = 0;
   uint32_t u32;
   long lo;
-  int ch;
 
 #ifdef HAVE_PTHREAD
   char *opt_threadc = NULL;
 #endif
 
-  string_concat(opts, sizeof(opts), &off, "?a:b:cd:ip:r:R:V:");
+  string_concat(opts, sizeof(opts), &off, "?a:b:cd:f:iO:np:r:R:V:");
 #ifdef HAVE_PTHREAD
   string_concat(opts, sizeof(opts), &off, "t:");
 #endif
@@ -297,8 +339,28 @@ static int check_options(int argc, char *argv[])
 	  dbfile = optarg;
 	  break;
 
+	case 'f':
+	  options |= OPT_IMPORTFILE;
+	  opt_import = optarg;
+	  break;
+
 	case 'i':
 	  options |= OPT_IMPORT;
+	  break;
+
+	case 'n':
+	  options |= OPT_DRYRUN;
+	  break;
+
+	case 'O':
+	  options |= OPT_OPTIONS;
+	  if(strcasecmp(optarg, "ttlexp") == 0)
+	    opt_ttlexp = 1;
+	  else
+	    {
+	      usage(0);
+	      return -1;
+	    }
 	  break;
 
 	case 'p':
@@ -368,12 +430,59 @@ static int check_options(int argc, char *argv[])
       return -1;
     }
 
+  if((options & OPT_IMPORT) == 0)
+    {
+      if(opt_ttlexp != 0)
+	{
+	  usage(OPT_IMPORT | OPT_OPTIONS);
+	  return -1;
+	}
+
+      if(opt_import != NULL)
+	{
+	  usage(OPT_IMPORT | OPT_IMPORTFILE);
+	  return -1;
+	}
+
+      if(opt_argc > 0)
+	{
+	  usage(OPT_IMPORT);
+	  return -1;
+	}
+
+      if(options & OPT_DRYRUN)
+	{
+	  usage(OPT_IMPORT | OPT_DRYRUN);
+	  return -1;
+	}
+    }
+
   if(options & OPT_IMPORT)
     {
       if(vp_regex == NULL)
 	{
 	  usage(OPT_IMPORT | OPT_REGEX);
 	  return -1;
+	}
+
+      if(opt_import != NULL && opt_argc > 0)
+	{
+	  usage(OPT_IMPORT | OPT_IMPORTFILE);
+	  return -1;
+	}
+
+      if((import_files = slist_alloc()) == NULL)
+	return -1;
+      if(opt_import != NULL)
+	{
+	  if(file_lines(opt_import, importfile_line, import_files) != 0)
+	    return -1;
+	}
+      else
+	{
+	  for(i=0; i<opt_argc; i++)
+	    if(slist_tail_push(import_files, opt_args[i]) == NULL)
+	      return -1;
 	}
     }
 
@@ -406,10 +515,11 @@ static int check_options(int argc, char *argv[])
 	  return -1;
 	}
 #ifdef HAVE_PTHREAD
-      if(threadc != -1 && threadc > batchc)
+      if(threadc != -1 && threadc > lo)
 	{
 	  usage(OPT_BATCHC | OPT_THREADC);
-	  fprintf(stderr, "batch size should not be smaller than thread count");
+	  fprintf(stderr,
+		  "batch size should not be smaller than thread count\n");
 	  return -1;
 	}
 #endif
@@ -419,17 +529,16 @@ static int check_options(int argc, char *argv[])
   return 0;
 }
 
-static int tree_to_slist(void *ptr, void *entry)
-{
-  if(slist_tail_push((slist_t *)ptr, entry) != NULL)
-    return 0;
-  return -1;
-}
-
 static const char *method_str(uint8_t method)
 {
-  static const char *tbl[] = {"", "icmp-echo", "udp-dport", "tcp-ack-sport"};
-  if(method > 3)
+  static const char *tbl[] = {
+    "",
+    "icmp-echo",
+    "udp-dport",
+    "tcp-ack-sport",
+    "ttl-exp",
+  };
+  if(method >= sizeof(tbl) / sizeof(char *))
     return "";
   return tbl[method];
 }
@@ -620,6 +729,7 @@ static int rtrfile_line(char *line, void *param)
   return 0;
 
  err:
+  if(addr != NULL) scamper_addr_free(addr);
   return -1;
 }
 
@@ -730,6 +840,12 @@ static void sc_sample_free(sc_sample_t *sample)
   return;
 }
 
+static void sc_sample_free_thunk(void *v)
+{
+  sc_sample_free((sc_sample_t *)v);
+  return;
+}
+
 static sc_sample_t *sc_sample_alloc(scamper_addr_t *addr, sc_vp_t *vp,
 				    uint8_t method, uint8_t rxttl, uint32_t rtt)
 {
@@ -816,6 +932,16 @@ static int sc_sample_prune_cmp(const sc_sample_t *a, const sc_sample_t *b)
   return strcasecmp(a->vp->name, b->vp->name);
 }
 
+static int sc_sample_addr_cmp(const sc_sample_t *a, const sc_sample_t *b)
+{
+  return scamper_addr_cmp(a->addr, b->addr);
+}
+
+static int sc_sample_addr_cmp_thunk(const void *va, const void *vb)
+{
+  return sc_sample_addr_cmp((const sc_sample_t *)va, (const sc_sample_t *)vb);
+}
+
 static int sc_sample_bad_zero(sc_sample_t *item, void *param)
 {
   if(item->skip == 0)
@@ -857,12 +983,12 @@ static int sc_sample_intersect(sc_sample_t *a, sc_sample_t *b)
 }
 
 /*
- * sc_fdheap_cmp
+ * sc_sampleheap_cmp
  *
  * order entries in a heap by their address.  note inverted parameters
  * to scamper_addr_cmp.
  */
-static int sc_fdheap_cmp(const sc_fdheap_t *a, const sc_fdheap_t *b)
+static int sc_sampleheap_cmp(const sc_sampleheap_t *a, const sc_sampleheap_t *b)
 {
   return scamper_addr_cmp(b->addr, a->addr);
 }
@@ -941,10 +1067,9 @@ static slist_t *sc_rxsec_tolist(splaytree_t *tree)
   slist_t *out = NULL, *list = NULL;
   sc_rxsec_t *rxs;
 
-  if((out = slist_alloc()) == NULL || (list = slist_alloc()) == NULL)
+  if((out = slist_alloc()) == NULL ||
+     (list = splaytree_to_slist(tree, NULL)) == NULL)
     goto err;
-
-  splaytree_inorder(tree, tree_to_slist, list);
   while((rxs = slist_head_pop(list)) != NULL)
     {
       slist_qsort(rxs->list, (slist_cmp_t)sc_sample_rx_cmp);
@@ -983,6 +1108,121 @@ static int sc_rxsec_add(splaytree_t **trees, sc_sample_t *sample)
   if(slist_tail_push(rxsec->list, sample) == NULL)
     return -1;
   return 0;
+}
+
+static int sc_filesort_ttlexp_cmp(const sc_filesort_t *a,
+				  const sc_filesort_t *b)
+{
+  int i = strcasecmp(a->vpname, b->vpname);
+  if(i != 0)
+    return i;
+  return strcmp(a->filename, b->filename);
+}
+
+static int sc_filesort_ttlexp_cmp_thunk(const void *va, const void *vb)
+{
+  return sc_filesort_ttlexp_cmp((const sc_filesort_t *)va,
+				(const sc_filesort_t *)vb);
+}
+
+static int sc_filesort_nopath_cmp(const sc_filesort_t *a,
+				  const sc_filesort_t *b)
+{
+  return strcmp(a->nopath, b->nopath);
+}
+
+static int sc_filesort_nopath_cmp_thunk(const void *va, const void *vb)
+{
+  return sc_filesort_nopath_cmp((const sc_filesort_t *)va,
+				(const sc_filesort_t *)vb);
+}
+
+static void sc_filesort_free(sc_filesort_t *fs)
+{
+  if(fs->vpname != NULL) free(fs->vpname);
+  free(fs);
+  return;
+}
+
+static void sc_filesort_free_thunk(void *vfs)
+{
+  sc_filesort_free((sc_filesort_t *)vfs);
+  return;
+}
+
+static void sc_vpdata_merge(sc_vpdata_t *vpdata)
+{
+  sc_sample_t *fd_sample = NULL, *vp_sample;
+  sc_filedata_t *fd = NULL;
+  int ok = 0;
+
+  if(import_ok == 0)
+    return;
+
+  while((fd = slist_head_pop(vpdata->filedata)) != NULL)
+    {
+      while((fd_sample = slist_head_pop(fd->samples)) != NULL)
+	{
+	  if((vp_sample = splaytree_find(vpdata->samples, fd_sample)) == NULL)
+	    {
+	      if(splaytree_insert(vpdata->samples, fd_sample) == NULL)
+		goto done;
+	      continue;
+	    }
+	  if(fd_sample->rtt < vp_sample->rtt)
+	    {
+	      vp_sample->rtt = fd_sample->rtt;
+	      vp_sample->rx_ttl = fd_sample->rx_ttl;
+	      timeval_cpy(&vp_sample->tx, &fd_sample->tx);
+	    }
+	  sc_sample_free(fd_sample);
+	}
+      if(slist_tail_push(vpdata->filenames, fd->filename) == NULL)
+	goto done;
+      fd->filename = NULL;
+      sc_filedata_free(fd);
+    }
+
+  ok = 1;
+
+ done:
+  if(ok == 0) import_ok = 0;
+  if(fd_sample != NULL) sc_sample_free(fd_sample);
+  if(fd != NULL) sc_filedata_free(fd);
+  return;
+}
+
+static void sc_vpdata_free(sc_vpdata_t *vpdata)
+{
+  if(vpdata->filedata != NULL)
+    slist_free_cb(vpdata->filedata, (slist_free_t)sc_filedata_free);
+  if(vpdata->filenames != NULL)
+    slist_free(vpdata->filenames); /* filenames come from opt_argv */
+  if(vpdata->samples != NULL)
+    splaytree_free(vpdata->samples, sc_sample_free_thunk);
+  free(vpdata);
+  return;
+}
+
+static void sc_vpdata_free_thunk(void *v)
+{
+  sc_vpdata_free((sc_vpdata_t *)v);
+  return;
+}
+
+static sc_vpdata_t *sc_vpdata_alloc(void)
+{
+  sc_vpdata_t *vpdata;
+  if((vpdata = malloc_zero(sizeof(sc_vpdata_t))) == NULL ||
+     (vpdata->filedata = slist_alloc()) == NULL ||
+     (vpdata->filenames = slist_alloc()) == NULL ||
+     (vpdata->samples = splaytree_alloc(sc_sample_addr_cmp_thunk)) == NULL)
+    goto err;
+  return vpdata;
+
+ err:
+  if(vpdata != NULL) sc_vpdata_free(vpdata);
+  return NULL;
 }
 
 static slist_t *do_rtrfile_read(void)
@@ -1802,8 +2042,7 @@ static void do_file_read(sc_filedata_t *fd)
    * order samples by destination address to make batch merging
    * easier.
    */
-  if((dl_tree = splaytree_alloc((splaytree_cmp_t)sc_dstlist_cmp)) == NULL ||
-     (dl_list = slist_alloc()) == NULL)
+  if((dl_tree = splaytree_alloc((splaytree_cmp_t)sc_dstlist_cmp)) == NULL)
     goto done;
   while((sample = slist_head_pop(fd->samples)) != NULL)
     {
@@ -1811,7 +2050,8 @@ static void do_file_read(sc_filedata_t *fd)
 	 slist_tail_push(dl->list, sample) == NULL)
 	goto done;
     }
-  splaytree_inorder(dl_tree, tree_to_slist, dl_list);
+  if((dl_list = splaytree_to_slist(dl_tree, NULL)) == NULL)
+    goto done;
   splaytree_free(dl_tree, NULL); dl_tree = NULL;
 
   /* minimize samples */
@@ -1843,16 +2083,134 @@ static void do_file_read(sc_filedata_t *fd)
   return;
 }
 
-static sc_vp_t *do_import_getvp(const char *filename)
+static int do_file_read_trace(scamper_trace_t *trace, splaytree_t *min_tree,
+			      sc_vp_t *vp)
 {
-  char *vp_name = NULL;
+  const scamper_trace_reply_t *hop;
+  const struct timeval *rtt_tv;
+  scamper_trace_hopiter_t *hi = NULL;
+  scamper_addr_t *hop_addr;
+  sc_sample_t fm, *sample;
+  uint32_t rtt;
+  int rc = -1;
+
+  if((hi = scamper_trace_hopiter_alloc()) == NULL)
+    goto done;
+
+  while((hop = scamper_trace_hopiter_next(trace, hi)) != NULL)
+    {
+      /* only interested in TTL-expired messages */
+      if(scamper_trace_reply_is_icmp_ttl_exp(hop) == 0)
+	continue;
+
+      hop_addr = scamper_trace_reply_addr_get(hop);
+
+      /* skip reserved addresses */
+      if(scamper_addr_isreserved(hop_addr) != 0)
+	continue;
+
+      if((rtt_tv = scamper_trace_reply_rtt_get(hop)) == NULL)
+	continue;
+
+      rtt = (rtt_tv->tv_sec * 1000000) + rtt_tv->tv_usec;
+
+      /* look for existing entry for this address */
+      fm.addr = hop_addr;
+      if((sample = splaytree_find(min_tree, &fm)) != NULL)
+	{
+	  /* update with smaller RTT and corresponding reply_ttl */
+	  if(rtt < sample->rtt)
+	    {
+	      sample->rtt = rtt;
+	      sample->rx_ttl = scamper_trace_reply_ttl_get(hop);
+	    }
+	  continue;
+	}
+
+      /* new address */
+      if((sample = sc_sample_alloc(hop_addr, vp, RTT_METHOD_TTLEXP,
+				   scamper_trace_reply_ttl_get(hop),
+				   rtt)) == NULL ||
+	 splaytree_insert(min_tree, sample) == NULL)
+	{
+	  if(sample != NULL) sc_sample_free(sample);
+	  goto done;
+	}
+    }
+
+  rc = 0;
+
+ done:
+  if(hi != NULL) scamper_trace_hopiter_free(hi);
+  scamper_trace_free(trace);
+  return rc;
+}
+
+static void do_file_read_ttlexp(sc_filedata_t *fd)
+{
+  scamper_file_t *file = NULL;
+  scamper_file_filter_t *ffilter = NULL;
+  splaytree_t *min_tree = NULL;
+  uint16_t filter_types[] = {
+    SCAMPER_FILE_OBJ_TRACE,
+  };
+  uint16_t type, filter_cnt = sizeof(filter_types) / sizeof(uint16_t);
+  void *data;
+  int ok = 0;
+
+  if(import_ok == 0)
+    return;
+
+  if((min_tree = splaytree_alloc((splaytree_cmp_t)sc_sample_addr_cmp)) == NULL)
+    {
+      fprintf(stderr, "%s: could not alloc min_tree\n", __func__);
+      goto done;
+    }
+
+  if((file = scamper_file_open(fd->filename, 'r', NULL)) == NULL)
+    {
+      fprintf(stderr, "%s: could not open %s\n", __func__, fd->filename);
+      ok = 1;
+      goto done;
+    }
+  if((ffilter = scamper_file_filter_alloc(filter_types, filter_cnt)) == NULL)
+    {
+      fprintf(stderr, "%s: could not alloc filter\n", __func__);
+      goto done;
+    }
+  while(scamper_file_read(file, ffilter, &type, &data) == 0)
+    {
+      if(data == NULL)
+	break;
+      if(type == SCAMPER_FILE_OBJ_TRACE)
+	{
+	  if(do_file_read_trace(data, min_tree, fd->vp) != 0)
+	    goto done;
+	}
+    }
+  scamper_file_filter_free(ffilter); ffilter = NULL;
+  scamper_file_close(file); file = NULL;
+
+  if(splaytree_to_slist(min_tree, fd->samples) == NULL)
+    goto done;
+  splaytree_free(min_tree, NULL); min_tree = NULL;
+
+  ok = 1;
+
+ done:
+  if(ok == 0) import_ok = 0;
+  if(ffilter != NULL) scamper_file_filter_free(ffilter);
+  if(file != NULL) scamper_file_close(file);
+  if(min_tree != NULL)
+    splaytree_free(min_tree, (splaytree_free_t)sc_sample_free);
+  return;
+}
+
+static sc_vp_t *do_import_getvp(const char *vp_name)
+{
   sc_vp_t *vp = NULL;
   int ok = 0;
   int x;
-
-  /* make sure we get a VP name out of the filename */
-  if((vp_name = filename_vpname(filename)) == NULL)
-    goto done;
 
   /* if we already have a record, we're done */
   if((vp = sc_vp_find(vp_name)) != NULL)
@@ -1886,7 +2244,6 @@ static sc_vp_t *do_import_getvp(const char *filename)
   ok = 1;
 
  done:
-  if(vp_name != NULL) free(vp_name);
   if(ok == 0)
     {
       if(vp != NULL)
@@ -1903,28 +2260,21 @@ static sc_vp_t *do_import_getvp(const char *filename)
  * the file is already in the database.  return -1 if bad filename, or
  * sqlite3 error.  returns zero otherwise
  */
-static int do_import_checkimport(char *filename)
+static int do_import_checkimport(char *nopath)
 {
-  char *ptr;
   int x;
-
-  if((ptr = filename_nopath(filename)) == NULL)
-    {
-      fprintf(stderr, "%s: invalid filename %s\n", __func__, filename);
-      return -1;
-    }
 
   sqlite3_clear_bindings(st_filename_sel);
   sqlite3_reset(st_filename_sel);
-  sqlite3_bind_text(st_filename_sel, 1, ptr, strlen(ptr), SQLITE_STATIC);
+  sqlite3_bind_text(st_filename_sel, 1, nopath, strlen(nopath), SQLITE_STATIC);
   if((x = sqlite3_step(st_filename_sel)) != SQLITE_DONE)
     {
       if(x == SQLITE_ROW)
 	{
-	  fprintf(stderr, "%s: %s already inserted\n", __func__, ptr);
+	  fprintf(stderr, "%s: %s already inserted\n", __func__, nopath);
 	  return 1;
 	}
-      fprintf(stderr, "%s: %s bad\n", __func__, ptr);
+      fprintf(stderr, "%s: %s bad\n", __func__, nopath);
       return -1;
     }
 
@@ -1953,31 +2303,26 @@ static int do_import_filename(char *filename)
   return 0;
 }
 
-static int do_import_filenames(slist_t *fd_list)
+static int do_import_filenames(slist_t *filenames_list)
 {
   slist_node_t *sn;
-  sc_filedata_t *fd;
+  char *filename;
 
-  for(sn=slist_head_node(fd_list); sn != NULL; sn=slist_node_next(sn))
-    {
-      fd = slist_node_item(sn);
-      if(slist_head_item(fd->samples) == NULL)
-	continue;
-      if(do_import_filename(fd->filename) != 0)
-	return -1;
-    }
+  sn = slist_head_node(filenames_list);
+  while((filename = slist_node_iter(&sn)) != NULL)
+    if(do_import_filename(filename) != 0)
+      return -1;
 
   return 0;
 }
 
-static int do_import_samples(slist_t *fd_list)
+static int do_import_samples(slist_t *samples_lists)
 {
-  slist_t *samples_in = NULL, *samples_out = NULL;
+  slist_t *samples_in = NULL, *samples_out = NULL, *tmp;
   sc_sample_t *sample = NULL;
   scamper_addr_t *addr = NULL;
-  heap_t *fdheap = NULL;
-  sc_fdheap_t *fdh = NULL;
-  sc_filedata_t *fd;
+  heap_t *heap = NULL;
+  sc_sampleheap_t *sh = NULL;
   slist_node_t *sn;
   int rc = -1;
 
@@ -1988,26 +2333,24 @@ static int do_import_samples(slist_t *fd_list)
    * allows us to collate all samples by destination address and then
    * import them in one go.
    */
-  if((fdheap = heap_alloc((heap_cmp_t)sc_fdheap_cmp)) == NULL)
+  if((heap = heap_alloc((heap_cmp_t)sc_sampleheap_cmp)) == NULL)
     goto done;
-  for(sn=slist_head_node(fd_list); sn != NULL; sn=slist_node_next(sn))
+  sn = slist_head_node(samples_lists);
+  while((tmp = slist_node_iter(&sn)) != NULL)
     {
-      /* skip over files with no samples */
-      fd = slist_node_item(sn);
-      if((sample = slist_head_item(fd->samples)) == NULL)
-	continue;
+      sample = slist_head_item(tmp); assert(sample != NULL);
 
       /*
        * allocate a record for the file, with the next address to
        * process from that file.
        */
-      if((fdh = malloc(sizeof(sc_fdheap_t))) == NULL)
+      if((sh = malloc(sizeof(sc_sampleheap_t))) == NULL)
 	goto done;
-      fdh->fd = fd;
-      fdh->addr = sample->addr;
-      if(heap_insert(fdheap, fdh) == NULL)
+      sh->samples = tmp;
+      sh->addr = sample->addr;
+      if(heap_insert(heap, sh) == NULL)
 	goto done;
-      fdh = NULL;
+      sh = NULL;
     }
 
   /* collate samples per-address across all of the filedata structures */
@@ -2015,10 +2358,9 @@ static int do_import_samples(slist_t *fd_list)
      (samples_out = slist_alloc()) == NULL)
     goto done;
   addr = NULL;
-  while((fdh = heap_remove(fdheap)) != NULL)
+  while((sh = heap_remove(heap)) != NULL)
     {
-      fd = fdh->fd; assert(fd != NULL);
-      sample = slist_head_pop(fd->samples); assert(sample != NULL);
+      sample = slist_head_pop(sh->samples); assert(sample != NULL);
 
       /*
        * if we're onto a new address, then finish up the samples for
@@ -2040,13 +2382,13 @@ static int do_import_samples(slist_t *fd_list)
        * update the filedata structure with the address of the next
        * sample, if there is one.
        */
-      if((sample = slist_head_item(fd->samples)) != NULL)
+      if((sample = slist_head_item(sh->samples)) != NULL)
 	{
-	  fdh->addr = sample->addr; sample = NULL;
-	  if(heap_insert(fdheap, fdh) == NULL)
+	  sh->addr = sample->addr; sample = NULL;
+	  if(heap_insert(heap, sh) == NULL)
 	    goto done;
 	}
-      else free(fdh);
+      else free(sh);
     }
 
   if(slist_count(samples_in) > 0 && addr != NULL &&
@@ -2057,7 +2399,7 @@ static int do_import_samples(slist_t *fd_list)
   rc = 0;
 
  done:
-  if(fdheap != NULL) heap_free(fdheap, free);
+  if(heap != NULL) heap_free(heap, free);
   if(sample != NULL) sc_sample_free(sample);
   if(samples_in != NULL)
     slist_free_cb(samples_in, (slist_free_t)sc_sample_free);
@@ -2128,6 +2470,84 @@ static int do_import_pcre(void)
     }
 
   return 0;
+}
+
+static slist_t *do_import_sortfiles(void)
+{
+  splaytree_t *tree = NULL;
+  slist_t *list = NULL;
+  sc_filesort_t *fs = NULL, *fs_tmp, fm;
+  slist_node_t *sn;
+  char *filename;
+
+  if((list = slist_alloc()) == NULL ||
+     (tree = splaytree_alloc(sc_filesort_nopath_cmp_thunk)) == NULL)
+    {
+      fprintf(stderr, "%s: could not alloc tree\n", __func__);
+      goto err;
+    }
+
+  sn = slist_head_node(import_files);
+  while((filename = slist_node_iter(&sn)) != NULL)
+    {
+      /*
+       * check for no-path filename collision.  if the same absolute
+       * path was provided twice, skip the duplicate.  if different
+       * absolute paths produce the same filename, stop.
+       */
+      if((fm.nopath = filename_nopath(filename)) == NULL)
+	{
+	  fprintf(stderr, "%s: missing filename for %s\n", __func__, filename);
+	  goto err;
+	}
+      if((fs_tmp = splaytree_find(tree, &fm)) != NULL)
+	{
+	  if(strcmp(fs_tmp->filename, filename) == 0)
+	    {
+	      fprintf(stderr, "%s: duplicate filename %s, skipping\n",
+		      __func__, fs_tmp->nopath);
+	      continue;
+	    }
+	  fprintf(stderr, "%s: duplicate filename %s %s\n",
+		  __func__, filename, fs_tmp->nopath);
+	  goto err;
+	}
+
+      if((fs = malloc_zero(sizeof(sc_filesort_t))) == NULL)
+	{
+	  fprintf(stderr, "%s: could not malloc filesort\n", __func__);
+	  goto err;
+	}
+      fs->filename = filename;
+      fs->nopath = fm.nopath;
+      if((fs->vpname = filename_vpname(filename)) == NULL)
+	{
+	  fprintf(stderr, "%s: could not extract VP from %s\n",
+		  __func__, filename);
+	  goto err;
+	}
+
+      /* put it in the list of filenames */
+      if(slist_tail_push(list, fs) == NULL)
+	goto err;
+      fs_tmp = fs; fs = NULL;
+
+      /* add struct to nopath tree */
+      if(splaytree_insert(tree, fs_tmp) == NULL)
+	goto err;
+    }
+
+  splaytree_free(tree, NULL);
+  return list;
+
+ err:
+  if(tree != NULL)
+    splaytree_free(tree, NULL);
+  if(list != NULL)
+    slist_free_cb(list, sc_filesort_free_thunk);
+  if(fs != NULL)
+    sc_filesort_free(fs);
+  return NULL;
 }
 
 static int do_import_prepare(void)
@@ -2206,34 +2626,150 @@ static int do_import_prepare(void)
 
 static int do_import_data(slist_t *fd_list)
 {
+  slist_t *samples_lists = NULL, *filenames_list = NULL;
+  slist_node_t *sn;
+  sc_filedata_t *fd;
   int begun = 0, rc = -1;
 
-  sqlite3_exec(db, "begin", NULL, NULL, NULL); begun = 1;
-
-  if(do_import_filenames(fd_list) != 0 ||
-     do_import_runlens(fd_list) != 0 ||
-     do_import_samples(fd_list) != 0)
+  if((samples_lists = slist_alloc()) == NULL ||
+     (filenames_list = slist_alloc()) == NULL)
     goto done;
+  sn = slist_head_node(fd_list);
+  while((fd = slist_node_iter(&sn)) != NULL)
+    {
+      if(slist_count(fd->samples) > 0 &&
+	 (slist_tail_push(samples_lists, fd->samples) == NULL ||
+	  slist_tail_push(filenames_list, fd->filename) == NULL))
+	goto done;
+    }
 
-  sqlite3_blob_close(blob);
-  blob = NULL;
+  if(slist_count(samples_lists) > 0)
+    {
+      fprintf(stderr, "importing\n");
 
-  sqlite3_exec(db, "commit", NULL, NULL, NULL); begun = 0;
+      sqlite3_exec(db, "begin", NULL, NULL, NULL); begun = 1;
+
+      if(do_import_filenames(filenames_list) != 0 ||
+	 do_import_runlens(fd_list) != 0 ||
+	 do_import_samples(samples_lists) != 0)
+	goto done;
+
+      sqlite3_blob_close(blob);
+      blob = NULL;
+
+      sqlite3_exec(db, "commit", NULL, NULL, NULL); begun = 0;
+    }
+
+  slist_empty_cb(fd_list, (slist_free_t)sc_filedata_free);
   rc = 0;
 
  done:
+  if(samples_lists != NULL) slist_free(samples_lists);
+  if(filenames_list != NULL) slist_free(filenames_list);
   if(begun != 0) sqlite3_exec(db, "rollback", NULL, NULL, NULL);
   return rc;
 }
 
+static int do_import_vpdata(slist_t *vpdata_list)
+{
+  slist_t *samples_lists = NULL, *filenames_list = NULL, *samples = NULL;
+  sc_vpdata_t *vpdata = NULL;
+  slist_node_t *sn;
+  int begun = 0, rc = -1;
+
+  tp = threadpool_alloc(threadc);
+  for(sn=slist_head_node(vpdata_list); sn != NULL; sn=slist_node_next(sn))
+    threadpool_tail_push(tp, (threadpool_func_t)sc_vpdata_merge,
+			 slist_node_item(sn));
+  threadpool_join(tp); tp = NULL;
+
+  if(import_ok == 0)
+    goto done;
+
+  if((samples_lists = slist_alloc()) == NULL ||
+     (filenames_list = slist_alloc()) == NULL)
+    goto done;
+  while((vpdata = slist_head_item(vpdata_list)) != NULL)
+    {
+      assert(splaytree_count(vpdata->samples) > 0);
+      if(vpdata->done == 0)
+	{
+	  vpdata = NULL;
+	  break;
+	}
+
+      /* move the VP's samples to a samples list on the samples_lists */
+      vpdata = slist_head_pop(vpdata_list);
+      if((samples = splaytree_to_slist(vpdata->samples, NULL)) == NULL ||
+	 slist_tail_push(samples_lists, samples) == NULL)
+	goto done;
+      samples = NULL;
+      splaytree_free(vpdata->samples, NULL); vpdata->samples = NULL;
+
+      slist_concat(filenames_list, vpdata->filenames);
+      sc_vpdata_free(vpdata); vpdata = NULL;
+    }
+
+  if(slist_count(samples_lists) > 0)
+    {
+      fprintf(stderr, "importing\n");
+
+      sqlite3_exec(db, "begin", NULL, NULL, NULL); begun = 1;
+
+      if(do_import_filenames(filenames_list) != 0 ||
+	 do_import_samples(samples_lists) != 0)
+	goto done;
+
+      sqlite3_blob_close(blob);
+      blob = NULL;
+
+      sqlite3_exec(db, "commit", NULL, NULL, NULL); begun = 0;
+    }
+
+  rc = 0;
+
+ done:
+  if(vpdata != NULL) sc_vpdata_free(vpdata);
+  if(samples != NULL) slist_free_cb(samples, sc_sample_free_thunk);
+  if(samples_lists != NULL)
+    {
+      while((samples = slist_head_pop(samples_lists)) != NULL)
+	slist_free_cb(samples, sc_sample_free_thunk);
+      slist_free(samples_lists);
+    }
+  if(filenames_list != NULL) slist_free(filenames_list);
+  if(begun != 0) sqlite3_exec(db, "rollback", NULL, NULL, NULL);
+  return rc;
+}
+
+/*
+ * do_import_read_batch
+ *
+ * read a batch of files in parallel using the threadpool.
+ */
+static int do_import_read_batch(slist_t *fd_list, threadpool_func_t reader)
+{
+  slist_node_t *sn;
+
+  tp = threadpool_alloc(threadc);
+  for(sn=slist_head_node(fd_list); sn != NULL; sn=slist_node_next(sn))
+    threadpool_tail_push(tp, reader, slist_node_item(sn));
+  threadpool_join(tp); tp = NULL;
+
+  if(import_ok == 0)
+    return -1;
+
+  return 0;
+}
+
 static int do_import(void)
 {
-  char *filename;
-  slist_t *fd_list = NULL;
-  slist_node_t *sn;
+  slist_t *fd_list = NULL, *fs_list = NULL, *vpdata_list = NULL;
+  sc_vpdata_t *vpdata = NULL, *vpdata_new = NULL;
   sc_filedata_t *fd = NULL;
-  int f, x;
-  int rc = -1;
+  sc_filesort_t *fs = NULL;
+  threadpool_func_t reader;
+  int x, rc = -1;
 
 #ifdef HAVE_PTHREAD
   long onln = 1;
@@ -2261,50 +2797,113 @@ static int do_import(void)
      (vp_tree = splaytree_alloc((splaytree_cmp_t)sc_vp_cmp)) == NULL ||
      (fd_list = slist_alloc()) == NULL ||
      do_dsts_read() != 0 || do_vps_read() != 0 ||
-     do_import_pcre() != 0 || do_import_prepare() != 0)
+     do_import_pcre() != 0 ||
+     (fs_list = do_import_sortfiles()) == NULL ||
+     do_import_prepare() != 0)
     goto done;
 
-  for(f=0; f<opt_argc; f++)
+  if(opt_ttlexp != 0)
     {
-      filename = opt_args[f];
-      fprintf(stderr, "%s\n", filename);
-      if((x = do_import_checkimport(filename)) < 0)
+      slist_qsort(fs_list, sc_filesort_ttlexp_cmp_thunk);
+      if((vpdata_list = slist_alloc()) == NULL)
 	goto done;
-      if(x == 1) /* already in database, skip over */
-	continue;
+      reader = (threadpool_func_t)do_file_read_ttlexp;
+    }
+  else
+    {
+      reader = (threadpool_func_t)do_file_read;
+    }
 
-      if((fd = sc_filedata_alloc()) == NULL ||
-	 slist_tail_push(fd_list, fd) == NULL ||
-	 (fd->vp = do_import_getvp(filename)) == NULL)
+  while((fs = slist_head_pop(fs_list)) != NULL)
+    {
+      fprintf(stderr, "%s: %s\n", fs->vpname, fs->filename);
+      if((x = do_import_checkimport(fs->nopath)) < 0)
 	goto done;
-      fd->filename = filename;
+
+      if((options & OPT_DRYRUN) != 0)
+	{
+	  sc_filesort_free(fs);
+	  fs = NULL;
+	  continue;
+	}
+
+      if(x == 0) /* not already in database */
+	{
+	  if((fd = sc_filedata_alloc()) == NULL ||
+	     (fd->vp = do_import_getvp(fs->vpname)) == NULL ||
+	     slist_tail_push(fd_list, fd) == NULL)
+	    goto done;
+	  fd->filename = fs->filename; fd = NULL;
+	}
+      sc_filesort_free(fs); fs = NULL;
 
       /*
        * if we have more space in batch, and there's more files to
        * import, then get another one
        */
-      if(slist_count(fd_list) < batchc && opt_argc - f > 1)
+      if(slist_count(fd_list) < batchc && slist_count(fs_list) > 0)
 	continue;
 
-      tp = threadpool_alloc(threadc);
-      for(sn=slist_head_node(fd_list); sn != NULL; sn=slist_node_next(sn))
-	threadpool_tail_push(tp, (threadpool_func_t)do_file_read,
-			     slist_node_item(sn));
-      threadpool_join(tp); tp = NULL;
-
-      /* check if its OK to continue */
-      fprintf(stderr, "importing\n");
-      if(import_ok == 0 || do_import_data(fd_list) != 0)
+      if(do_import_read_batch(fd_list, reader) != 0)
 	goto done;
-      slist_empty_cb(fd_list, (slist_free_t)sc_filedata_free);
+
+      if(opt_ttlexp == 0)
+	{
+	  if(do_import_data(fd_list) != 0)
+	    goto done;
+	}
+      else
+	{
+	  while((fd = slist_head_pop(fd_list)) != NULL)
+	    {
+	      if(slist_count(fd->samples) == 0)
+		{
+		  sc_filedata_free(fd); fd = NULL;
+		  continue;
+		}
+
+	      if(vpdata == NULL || (vpdata != NULL && vpdata->vp != fd->vp))
+		{
+		  if(vpdata != NULL)
+		    vpdata->done = 1;
+		  if((vpdata_new = sc_vpdata_alloc()) == NULL ||
+		     slist_tail_push(vpdata_list, vpdata_new) == NULL)
+		    goto done;
+		  vpdata = vpdata_new; vpdata_new = NULL;
+		  vpdata->vp = fd->vp;
+		}
+
+	      if(slist_tail_push(vpdata->filedata, fd) == NULL)
+		goto done;
+	      fd = NULL;
+	    }
+
+	  if(vpdata != NULL && slist_count(fs_list) == 0)
+	    vpdata->done = 1;
+
+	  if(do_import_vpdata(vpdata_list) != 0)
+	    goto done;
+	  if(slist_count(vpdata_list) == 0)
+	    vpdata = NULL;
+	}
     }
 
   rc = 0;
 
  done:
   do_stmt_final();
+  if(vpdata_new != NULL)
+    sc_vpdata_free(vpdata_new);
+  if(fd != NULL)
+    sc_filedata_free(fd);
+  if(fs != NULL)
+    sc_filesort_free(fs);
+  if(fs_list != NULL)
+    slist_free_cb(fs_list, (slist_free_t)sc_filesort_free);
   if(fd_list != NULL)
     slist_free_cb(fd_list, (slist_free_t)sc_filedata_free);
+  if(vpdata_list != NULL)
+    slist_free_cb(vpdata_list, sc_vpdata_free_thunk);
   return rc;
 }
 
@@ -2447,6 +3046,7 @@ static slist_t *do_read_dst_samples(sc_dst_t *dst)
 	  blob_off += SAMPLE_SIZE;
 
 	  if((vp = sc_vp_find_id(vp_id)) == NULL ||
+	     method < 1 || method > RTT_METHOD_MAX ||
 	     vp->bad[method][reply_ttl] != 0)
 	    continue;
 	  if(sc_sample_add(samples, vp, NULL, method, reply_ttl, rtt) == NULL)
@@ -2500,11 +3100,8 @@ static int do_vps_array(void)
   sc_vp_t *vp;
   int i, rc = -1;
 
-  if((list = slist_alloc()) == NULL)
-    goto done;
-
-  splaytree_inorder(vp_tree, tree_to_slist, list);
-  if(slist_count(list) == 0 ||
+  if((list = splaytree_to_slist(vp_tree, NULL)) == NULL ||
+     slist_count(list) == 0 ||
      (vp_array = malloc_zero(sizeof(sc_vp_t *) * slist_count(list))) == NULL)
     goto done;
   i = 0;
@@ -2669,7 +3266,8 @@ static int do_process_1(void)
   sc_vp_t *vp;
   sc_vpmeth_t *worst, *vpm;
   int i, k, x, rc = -1;
-  char a[8], b[8], c[8];
+  char buf[128], pc[8];
+  size_t off = 0;
 
 #ifdef HAVE_PTHREAD
   if(pthread_mutex_init(&data_mutex, NULL) != 0)
@@ -2715,7 +3313,7 @@ static int do_process_1(void)
   for(i=0; i<vp_c; i++)
     {
       vp = vp_array[i];
-      for(k=1; k<=3; k++)
+      for(k=1; k<=RTT_METHOD_MAX; k++)
 	{
 	  vp->meth[k].vp = vp;
 	  vp->meth[k].meth = k;
@@ -2738,20 +3336,23 @@ static int do_process_1(void)
       for(i=0; i<vp_c; i++)
 	{
 	  vp = vp_array[i];
-	  percentage(a, sizeof(a), vp->meth[1].bad, vp->meth[1].total);
-	  percentage(b, sizeof(b), vp->meth[2].bad, vp->meth[2].total);
-	  percentage(c, sizeof(c), vp->meth[3].bad, vp->meth[3].total);
-	  printf("%s %u/%u %s | %u/%u %s | %u/%u %s\n", vp->name,
-		 vp->meth[1].bad, vp->meth[1].total, a,
-		 vp->meth[2].bad, vp->meth[2].total, b,
-		 vp->meth[3].bad, vp->meth[3].total, c);
 
-	  for(k=1; k<=3; k++)
+	  off = 0;
+	  string_concat(buf, sizeof(buf), &off, vp->name);
+	  for(k=1; k<=RTT_METHOD_MAX; k++)
 	    {
+	      if(k > 1)
+		string_concat(buf, sizeof(buf), &off, " |");
+	      percentage(pc, sizeof(pc), vp->meth[k].bad, vp->meth[k].total);
+	      string_concat_u32(buf, sizeof(buf), &off, " ", vp->meth[k].bad);
+	      string_concat_u32(buf, sizeof(buf), &off, "/", vp->meth[k].total);
+	      string_concat2(buf, sizeof(buf), &off, " ", pc);
+
 	      vp->meth[k].pc = 0;
 	      if(vp->meth[k].total > 0)
 		vp->meth[k].pc = (vp->meth[k].bad * 1000) / vp->meth[k].total;
 	    }
+	  printf("%s\n", buf);
 	}
 
       slist_qsort(list, (slist_cmp_t)sc_vpmeth_cmp);
@@ -2782,7 +3383,7 @@ static int do_process_1(void)
       for(i=0; i<vp_c; i++)
 	{
 	  vp = vp_array[i];
-	  for(k=1; k<=3; k++)
+	  for(k=1; k<=RTT_METHOD_MAX; k++)
 	    vp->meth[k].pc = vp->meth[k].bad = vp->meth[k].total = 0;
 	}
     }
@@ -2997,6 +3598,15 @@ static void cleanup(void)
       anycast6 = NULL;
     }
 
+  if(import_files != NULL)
+    {
+      if(options & OPT_IMPORTFILE)
+	slist_free_cb(import_files, free);
+      else
+	slist_free(import_files);
+      import_files = NULL;
+    }
+
 #ifdef HAVE_PTHREAD
   if(db_mutex_o != 0)
     {
@@ -3053,38 +3663,44 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
 #ifdef OPT_VERSION
   if(options & OPT_VERSION)
     {
       printf("sc_minrtt version %s\n", PACKAGE_VERSION);
-      return 0;
+      goto done;
     }
 #endif
 
   if(do_sqlite_open() != 0)
-    return -1;
+    goto err;
 
   if(options & OPT_CREATE)
-    return do_create();
+    return do_create() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
 #ifdef HAVE_PTHREAD
   if(pthread_mutex_init(&db_mutex, NULL) != 0)
-    return -1;
+    goto err;
   db_mutex_o = 1;
 #endif
 
   if(options & OPT_IMPORT)
-    return do_import();
+    return do_import() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
   if(options & OPT_PROCESS)
     {
       switch(proc_x)
 	{
-	case 1: return do_process_1(); /* look for conflicting RTTs */
-	case 2: return do_process_2(); /* dump RTT constraints */
+	case 1:	/* look for conflicting RTTs */
+	  return do_process_1() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+	case 2: /* dump RTT constraints */
+	  return do_process_2() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 	}
     }
 
-  return 0;
+ done:
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }

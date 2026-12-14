@@ -830,17 +830,16 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
-
+    goto err;
   if((tree = splaytree_alloc(target_addr_cmp)) == NULL)
-    return -1;
+    goto err;
   if((heap = heap_alloc(target_next_cmp)) == NULL)
-    return -1;
+    goto err;
   if((list = slist_alloc()) == NULL)
-    return -1;
+    goto err;
   assert(addressfile != NULL);
   if(file_lines(addressfile, parse_list, NULL) != 0)
-    return -1;
+    goto err;
   splaytree_empty(tree, NULL);
 
   if((options & OPT_RANDOM) != 0)
@@ -851,9 +850,9 @@ int main(int argc, char *argv[])
     }
 
   if(do_scamperconnect() != 0)
-    return -1;
+    goto err;
   if(do_files() != 0)
-    return -1;
+    goto err;
 
   while(scamper_ctrl_isdone(scamper_ctrl) == 0)
     {
@@ -877,7 +876,7 @@ int main(int argc, char *argv[])
 	      if(do_method() != 0)
 		{
 		  print("do_method did not return 0");
-		  return -1;
+		  goto err;
 		}
 	    }
 
@@ -902,8 +901,11 @@ int main(int argc, char *argv[])
       scamper_ctrl_wait(scamper_ctrl, tv_ptr);
 
       if(error != 0)
-	return -1;
+	goto err;
     }
 
-  return 0;
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }

@@ -1,7 +1,7 @@
 /*
  * sc_rxifd: reply to query with received interface name
  *
- * $Id: sc_rxifd.c,v 1.34 2026/10/10 04:47:41 mjl Exp $
+ * $Id: sc_rxifd.c,v 1.37 2026/12/13 23:36:45 mjl Exp $
  *
  *         Matthew Luckie
  *         mjl@luckie.org.nz
@@ -2102,8 +2102,7 @@ static void quic_in(uint8_t *rxbuf, size_t rxlen,
 		  SSL_free(ssl);
 		  continue;
 		}
-	      if((qs = sc_quicconn_stream_add(qc, ssl,
-					      them_addr, ifindex)) == NULL)
+	      if(sc_quicconn_stream_add(qc, ssl, them_addr, ifindex) == NULL)
 		{
 		  rxifd_error(__func__, "could not add stream");
 		  SSL_free(ssl);
@@ -2561,9 +2560,12 @@ static int rxifd(int argc, char *argv[])
 #ifdef HAVE_RXIF4
   if(rxifd_do4())
     {
-      dns4 = udp4_open(dns_port);
-      if(socket_isinvalid(dns4))
-	goto done;
+      if(options & OPT_DNS_PORT)
+	{
+	  dns4 = udp4_open(dns_port);
+	  if(socket_isinvalid(dns4))
+	    goto done;
+	}
 #ifdef HAVE_QUIC
       if(options & OPT_QUIC_PORT)
 	{
@@ -2578,9 +2580,12 @@ static int rxifd(int argc, char *argv[])
 #ifdef HAVE_RXIF6
   if(rxifd_do6())
     {
-      dns6 = udp6_open(dns_port);
-      if(socket_isinvalid(dns6))
-	goto done;
+      if(options & OPT_DNS_PORT)
+	{
+	  dns6 = udp6_open(dns_port);
+	  if(socket_isinvalid(dns6))
+	    goto done;
+	}
 #ifdef HAVE_QUIC
       if(options & OPT_QUIC_PORT)
 	{
@@ -2666,10 +2671,10 @@ static int rxifd(int argc, char *argv[])
 int main(int argc, char *argv[])
 {
 #ifdef HAVE_RXIF
-  return rxifd(argc, argv);
+  return rxifd(argc, argv) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 #else
   fprintf(stderr, "this platform does not have necessary socket support.\n");
-  return -1;
+  return EXIT_FAILURE;
 #endif /* HAVE_RXIF */
 }
 #endif /* TEST_RXIFD_H3_REQUEST */
