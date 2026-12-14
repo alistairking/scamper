@@ -4,7 +4,7 @@
  * Copyright (C) 2014 The Regents of the University of California
  * Copyright (C) 2023 Matthew Luckie
  *
- * $Id: sc_warts2csv.c,v 1.11 2025/05/01 02:58:04 mjl Exp $
+ * $Id: sc_warts2csv.c,v 1.12 2026/11/05 07:13:43 mjl Exp $
  *
  * Authors: Vaibhav Bajpai, Matthew Luckie
  *
@@ -91,13 +91,13 @@ int main(int argc, char *argv[])
   int filec;
   uint16_t type;
   void *data;
-  int i;
+  int i, rc = -1;
 
   filter = scamper_file_filter_alloc(types, sizeof(types)/sizeof(uint16_t));
   if(filter == NULL)
     {
       fprintf(stderr, "could not allocate filter\n");
-      return -1;
+      goto done;
     }
 
   filec = argc - 1;
@@ -111,7 +111,7 @@ int main(int argc, char *argv[])
 	  if((in = scamper_file_openfd(STDIN_FILENO,"-",'r',"warts")) == NULL)
 	    {
 	      fprintf(stderr, "could not use stdin\n");
-	      return -1;
+	      goto done;
 	    }
 	}
       else if(i < filec)
@@ -120,7 +120,7 @@ int main(int argc, char *argv[])
 	    {
 	      fprintf(stderr, "could not open %s: %s\n",
 		      files[i], strerror(errno));
-	      return -1;
+	      goto done;
 	    }
 	}
       else break;
@@ -136,6 +136,9 @@ int main(int argc, char *argv[])
       scamper_file_close(in);
     }
 
+  rc = 0;
+
+ done:
   scamper_file_filter_free(filter);
-  return 0;
+  return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

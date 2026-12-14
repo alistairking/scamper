@@ -1,7 +1,7 @@
 /*
  * unit_cmd_owamp : unit tests for owamp commands
  *
- * $Id: unit_cmd_owamp.c,v 1.2 2026/01/04 02:15:41 mjl Exp $
+ * $Id: unit_cmd_owamp.c,v 1.3 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -215,6 +215,11 @@ int main(int argc, char *argv[])
     {startat_passed_bad, isnull},
     {startat_future_ok, notnull},
     {startat_future_bad, isnull},
+    {"-c 0 192.0.2.1", isnull},
+    {"-d invalid 192.0.2.1", isnull},
+    {"-d txrx 192.0.2.1", isnull},
+    {"-D 64 192.0.2.1", isnull},
+    {"-O unknown 192.0.2.1", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];

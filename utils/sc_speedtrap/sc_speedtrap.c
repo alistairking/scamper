@@ -1,7 +1,7 @@
 /*
  * sc_speedtrap
  *
- * $Id: sc_speedtrap.c,v 1.97 2026/07/25 02:06:29 mjl Exp $
+ * $Id: sc_speedtrap.c,v 1.98 2026/11/05 07:08:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -3101,21 +3101,24 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
 #ifdef OPT_VERSION
   if(options & OPT_VERSION)
     {
       printf("sc_speedtrap version %s\n", PACKAGE_VERSION);
-      return 0;
+      return EXIT_SUCCESS;
     }
 #endif
 
   if(speedtrap_init() != 0)
-    return -1;
+    goto err;
 
   if(options & OPT_DUMP)
-    return speedtrap_read();
+    return speedtrap_read() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
-  return speedtrap_data();
+  return speedtrap_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ err:
+  return EXIT_FAILURE;
 }

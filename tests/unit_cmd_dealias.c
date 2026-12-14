@@ -1,7 +1,7 @@
 /*
  * unit_cmd_dealias : unit tests for dealias commands
  *
- * $Id: unit_cmd_dealias.c,v 1.30 2025/05/02 04:39:00 mjl Exp $
+ * $Id: unit_cmd_dealias.c,v 1.31 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -781,6 +781,11 @@ int main(int argc, char *argv[])
      " -p '-P tcp-ack -i 192.0.2.4'"
      " -S 0:0:2 -S 0.123:1:3 -S 0.234:0:3", /* two rounds with invalid slide */
      isnull},
+    /* reject invalid top-level parameters and unsupported methods */
+    {"-m unknown 192.0.2.1", isnull},
+    {"-m ally -q 0 192.0.2.1 192.0.2.2", isnull},
+    {"-m ally -W 0 192.0.2.1 192.0.2.2", isnull},
+    {"-m mercator -p '-P udp -d 0' 192.0.2.1", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];

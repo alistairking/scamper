@@ -1,7 +1,7 @@
 /*
  * unit_cmd_tracelb : unit tests for tracelb commands
  *
- * $Id: unit_cmd_tracelb.c,v 1.3 2025/05/02 04:39:00 mjl Exp $
+ * $Id: unit_cmd_tracelb.c,v 1.4 2026/11/05 18:13:40 mjl Exp $
  *
  *        Marcus Luckie, Matthew Luckie
  *        mjl@luckie.org.nz
@@ -174,6 +174,14 @@ int main(int argc, char *argv[])
     {"-U 2 192.0.2.1", notnull},
     {"-w 2 192.0.2.1", notnull},
     {"-W 100 192.0.2.1", notnull},
+    {"-c 90 192.0.2.1", isnull},
+    {"-c 95 -c 99 192.0.2.1", isnull},
+    {"-d 0 192.0.2.1", isnull},
+    {"-f 0 192.0.2.1", isnull},
+    {"-g 0 192.0.2.1", isnull},
+    {"-P unknown 192.0.2.1", isnull},
+    {"-q 0 192.0.2.1", isnull},
+    {"-Q 0 192.0.2.1", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];

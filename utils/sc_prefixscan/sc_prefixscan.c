@@ -2,7 +2,7 @@
  * sc_prefixscan : scamper driver to collect evidence of pt2pt links
  *                 using the prefixscan method
  *
- * $Id: sc_prefixscan.c,v 1.28 2025/02/24 06:59:36 mjl Exp $
+ * $Id: sc_prefixscan.c,v 1.30 2026/11/08 08:45:51 mjl Exp $
  *
  * Copyright (C) 2011,2016 The University of Waikato
  * Copyright (C) 2019-2024 Matthew Luckie
@@ -1117,6 +1117,8 @@ static void ctrlcb(scamper_inst_t *inst, uint8_t type, scamper_task_t *task,
   uint16_t obj_type;
   void *obj_data;
 
+  gettimeofday_wrap(&now);
+
   if(type == SCAMPER_CTRL_TYPE_MORE)
     {
       more++;
@@ -1478,16 +1480,19 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
   /* start a daemon if asked to */
 #ifdef HAVE_DAEMON
   if((options & OPT_DAEMON) != 0 && daemon(1, 0) != 0)
-    return -1;
+    goto err;
 #endif
 
   if((options & OPT_READ) != 0)
-    return pf_read();
+    return pf_read() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
-  return pf_data();
+  return pf_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ err:
+  return EXIT_FAILURE;
 }

@@ -1,7 +1,7 @@
 /*
  * unit_cmd_sniff : unit tests for sniff commands
  *
- * $Id: unit_cmd_sniff.c,v 1.4 2025/05/02 04:39:00 mjl Exp $
+ * $Id: unit_cmd_sniff.c,v 1.5 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -44,6 +44,11 @@ typedef struct sc_test
 } sc_test_t;
 
 scamper_addrcache_t *addrcache = NULL;
+
+static int isnull(const scamper_sniff_t *in)
+{
+  return (in == NULL) ? 0 : -1;
+}
 
 static int defaults(const scamper_sniff_t *in)
 {
@@ -115,6 +120,12 @@ int main(int argc, char *argv[])
     {"-S 192.0.2.1 icmp[icmpid] == 12345", defaults},
     {"-S 192.0.2.1 -G 55s icmp[icmpid] == 12345", time_55s},
     {"-S 192.0.2.1 -c 69 icmp[icmpid] == 12345", count_69},
+    {"-S 192.0.2.1 -c 0 icmp[icmpid] == 12345", isnull},
+    {"-S 192.0.2.1 -c 5001 icmp[icmpid] == 12345", isnull},
+    {"-S 192.0.2.1 -G 0s icmp[icmpid] == 12345", isnull},
+    {"-S 192.0.2.1 -G 1201s icmp[icmpid] == 12345", isnull},
+    {"icmp[icmpid] == 12345", isnull},
+    {"-S 192.0.2.1 icmp[icmpid] == 65536", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];

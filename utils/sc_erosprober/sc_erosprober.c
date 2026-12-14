@@ -4,7 +4,7 @@
  *
  * Authors       : Matthew Luckie
  *
- * $Id: sc_erosprober.c,v 1.34 2026/07/25 02:06:29 mjl Exp $
+ * $Id: sc_erosprober.c,v 1.35 2026/11/05 06:59:48 mjl Exp $
  *
  * Copyright (C) 2018-2026 Matthew Luckie
  * Copyright (C) 2023      The Regents of the University of California
@@ -1123,12 +1123,12 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
   random_seed();
 
   if((waiting = heap_alloc((heap_cmp_t)sc_ep_tv_cmp)) == NULL)
-    return -1;
+    goto err;
 
   if((probing4 = patricia_alloc((patricia_bit_t)sc_ep_addr_bit,
 				(patricia_cmp_t)sc_ep_addr_cmp,
@@ -1148,7 +1148,7 @@ int main(int argc, char *argv[])
      fcntl_set(pair[0], O_NONBLOCK) == -1 ||
      fcntl_set(pair[1], O_NONBLOCK) == -1 ||
      signal(SIGINT, ep_sigint) == SIG_ERR)
-    return -1;
+    goto err;
 
   decode_in_fd  = pair[0];
   decode_out_fd = pair[1];
@@ -1217,32 +1217,32 @@ int main(int argc, char *argv[])
 	{
 	  if(errno == EINTR) continue;
 	  fprintf(stderr, "select error\n");
-	  break;
+	  goto err;
 	}
 
       if(more > 0)
 	{
 	  if(do_method() != 0)
-	    return -1;
+	    goto err;
 	}
 
       if(scamper_fd >= 0)
 	{
 	  if(FD_ISSET(scamper_fd, &rfds) && do_scamperread() != 0)
-	    return -1;
+	    goto err;
 	  if(wfdsp != NULL && FD_ISSET(scamper_fd, wfdsp) &&
 	     scamper_writebuf_write(scamper_fd, scamper_wb) != 0)
 	    {
 	      fprintf(stderr, "could not write to scamper_fd: %s\n",
 		      strerror(errno));
-	      return -1;
+	      goto err;
 	    }
 	}
 
       if(decode_in_fd >= 0)
 	{
 	  if(FD_ISSET(decode_in_fd, &rfds) && do_decoderead() != 0)
-	    return -1;
+	    goto err;
 	}
 
       if(decode_out_fd >= 0)
@@ -1252,7 +1252,7 @@ int main(int argc, char *argv[])
 	    {
 	      fprintf(stderr, "could not write to decode_out_fd: %s\n",
 		      strerror(errno));
-	      return -1;
+	      goto err;
 	    }
 
 	  if(scamper_fd < 0 && scamper_writebuf_len(decode_wb) == 0)
@@ -1265,14 +1265,14 @@ int main(int argc, char *argv[])
       if(ctrlsock_fd >= 0)
 	{
 	  if(FD_ISSET(ctrlsock_fd, &rfds) && do_ctrlsock_accept() != 0)
-	    return -1;
+	    goto err;
 	  dn=dlist_head_node(ctrlsock_fds);
 	  while(dn != NULL)
 	    {
 	      cs = dlist_node_item(dn);
 	      dn = dlist_node_next(dn);
 	      if(FD_ISSET(cs->fd, &rfds) && do_ctrlsock_read(cs) != 0)
-		return -1;
+		goto err;
 	      if(cs->fd == -1)
 		{
 		  do_ctrlsock_free(cs);
@@ -1283,11 +1283,14 @@ int main(int argc, char *argv[])
 		{
 		  fprintf(stderr, "could not write to cs->fd: %s\n",
 			  strerror(errno));
-		  return -1;
+		  goto err;
 		}
 	    }
 	}
     }
 
-  return 0;
+  return EXIT_SUCCESS;
+
+ err:
+  return EXIT_FAILURE;
 }

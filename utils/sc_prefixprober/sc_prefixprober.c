@@ -2,7 +2,7 @@
  * sc_prefixprober : scamper driver to probe addresses in specified
  *                   prefixes
  *
- * $Id: sc_prefixprober.c,v 1.55 2026/07/25 02:06:29 mjl Exp $
+ * $Id: sc_prefixprober.c,v 1.56 2026/11/05 07:05:27 mjl Exp $
  *
  * Copyright (C) 2023 The Regents of the University of California
  * Copyright (C) 2024-2026 Matthew Luckie
@@ -1860,15 +1860,15 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    return EXIT_FAILURE;
 
 #ifdef OPT_VERSION
   if(options & OPT_VERSION)
     {
       printf("sc_prefixprober version %s\n", PACKAGE_VERSION);
-      return 0;
+      return EXIT_SUCCESS;
     }
 #endif
 
-  return pp_data();
+  return pp_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

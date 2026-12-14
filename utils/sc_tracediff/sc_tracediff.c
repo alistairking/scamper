@@ -1,7 +1,7 @@
 /*
  * sc_tracediff
  *
- * $Id: sc_tracediff.c,v 1.25 2025/11/05 03:34:16 mjl Exp $
+ * $Id: sc_tracediff.c,v 1.26 2026/11/05 06:51:54 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -517,8 +517,8 @@ int main(int argc, char *argv[])
 	}
     }
 
-  return 0;
+  return EXIT_SUCCESS;
 
  err:
-  return -1;
+  return EXIT_FAILURE;
 }

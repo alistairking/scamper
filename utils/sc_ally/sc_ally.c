@@ -2,7 +2,7 @@
  * sc_ally : scamper driver to collect data on candidate aliases using the
  *           Ally method.
  *
- * $Id: sc_ally.c,v 1.67 2026/07/25 02:06:29 mjl Exp $
+ * $Id: sc_ally.c,v 1.68 2026/11/05 06:43:49 mjl Exp $
  *
  * Copyright (C) 2009-2011 The University of Waikato
  * Copyright (C) 2013-2015 The Regents of the University of California
@@ -2273,13 +2273,16 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
   if(ally_init() != 0)
-    return -1;
+    goto err;
 
   if(options & OPT_DUMP)
-    return ally_read();
+    return ally_read() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
-  return ally_data();
+  return ally_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ err:
+  return EXIT_FAILURE;
 }

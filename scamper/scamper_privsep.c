@@ -1,7 +1,7 @@
 /*
  * scamper_privsep.c: code that does root-required tasks
  *
- * $Id: scamper_privsep.c,v 1.122 2026/09/25 21:15:49 mjl Exp $
+ * $Id: scamper_privsep.c,v 1.130 2026/12/13 05:20:03 mjl Exp $
  *
  * Copyright (C) 2004-2006 Matthew Luckie
  * Copyright (C) 2006-2011 The University of Waikato
@@ -66,6 +66,7 @@ typedef struct privsep_func
 
 static int   root_fd   = -1; /* the fd the root code send/recv on */
 static int   unpriv_fd = -1; /* the fd that the unpriv code uses */
+static int   privsep_error_fatal = 0; /* if the error is actually fatal */
 
 /*
  * the privilege separation code works by allowing the unprivileged
@@ -656,8 +657,17 @@ static int privsep_root_unlink(uint16_t plen, const uint8_t *param)
   if(uid != euid && seteuid(uid) != 0)
     return -1;
   unlink(name);
+
+  /*
+   * ask for our root permissions back.  if we can't get them back, the
+   * privileged process must stop handling requests.
+   */
   if(uid != euid && seteuid(euid) != 0)
-    exit(-errno);
+    {
+      printerror(__func__, "could not seteuid");
+      privsep_error_fatal = 1;
+      return -1;
+    }
 
   return 0;
 }
@@ -694,10 +704,16 @@ static int privsep_root_open_unix(uint16_t plen, const uint8_t *param)
 	}
     }
 
+  /*
+   * ask for our root permissions back.  if we can't get them back, the
+   * privileged process must stop handling requests.
+   */
   if(uid != euid && seteuid(euid) != 0)
     {
+      printerror(__func__, "could not seteuid");
       if(fd != -1) close(fd);
-      exit(-errno);
+      privsep_error_fatal = 1;
+      return -1;
     }
 
   return fd;
@@ -769,13 +785,15 @@ static int privsep_root_open_file(uint16_t plen, const uint8_t *param)
     fd = open(file, flags);
 
   /*
-   * ask for our root permissions back.  if we can't get them back, then
-   * this process is crippled and it might as well exit now.
+   * ask for our root permissions back.  if we can't get them back, the
+   * privileged process must stop handling requests.
    */
   if(uid != euid && seteuid(euid) == -1)
     {
+      printerror(__func__, "could not seteuid");
       if(fd != -1) close(fd);
-      exit(-errno);
+      privsep_error_fatal = 1;
+      return -1;
     }
 
   return fd;
@@ -905,7 +923,7 @@ static int privsep_root_do(void)
 
   privsep_msg_t   msg;
   uint8_t        *data;
-  int             ret = 0, error, rc;
+  int             ret = -1, error, rc;
   int             fd;
 
 #if defined(HAVE_SETPROCTITLE)
@@ -921,29 +939,20 @@ static int privsep_root_do(void)
 
   /* send ready */
   if(privsep_root_send_type(SCAMPER_PRIVSEP_READY) != 0)
-    {
-      ret = (-errno);
-      goto done;
-    }
+    goto done;
 
   for(;;)
     {
       if(exit_now != 0)
 	{
 	  if(privsep_root_send_type(SCAMPER_PRIVSEP_EXIT) != 0)
-	    {
-	      ret = (-errno);
-	      break;
-	    }
+	    goto done;
 	  exit_now = 0;
 	}
       if(sighup_rx != 0)
 	{
 	  if(privsep_root_send_type(SCAMPER_PRIVSEP_HUP) != 0)
-	    {
-	      ret = (-errno);
-	      break;
-	    }
+	    goto done;
 	  sighup_rx = 0;
 	}
 
@@ -951,8 +960,7 @@ static int privsep_root_do(void)
       if((rc = privsep_root_read_msg(&msg, &data)) == -1)
 	{
 	  /* we encountered an error */
-	  ret = (-errno);
-	  break;
+	  goto done;
 	}
 
       /*
@@ -981,14 +989,26 @@ static int privsep_root_do(void)
 	  if(data != NULL)
 	    free(data);
 
-	  if(funcs[msg.type].txfunc(fd, error, msg.type) != 0)
-	    break;
+	  /*
+	   * a handler could not regain root privileges.  Stop serving
+	   * requests; closing root_fd will release the unprivileged child.
+           */
+          if(privsep_error_fatal != 0)
+	    goto done;
+
+	  rc = funcs[msg.type].txfunc(fd, error, msg.type);
 
 	  /* close the privileged process' copy of the fd, if it has one */
 	  if(funcs[msg.type].txfunc == privsep_root_send_fd && fd != -1)
 	    close(fd);
+
+	  /* we encountered an error trying to send to the child */
+	  if(rc != 0)
+	    goto done;
 	}
     }
+
+  ret = 0;
 
  done:
   close(root_fd);
@@ -1416,7 +1436,7 @@ int scamper_privsep_init()
   gid_t  gid;
   int    sockets[2];
   pid_t  pid;
-  int    ret;
+  int    ret, status;
   time_t t;
 
   assert((sizeof(msg_typestr) / sizeof(char *)) == 1+SCAMPER_PRIVSEP_MAXTYPE);
@@ -1424,7 +1444,10 @@ int scamper_privsep_init()
   /* reclaim root privileges */
   uid = scamper_geteuid();
   if(seteuid(uid) != 0)
-    exit(-errno);
+    {
+      printerror(__func__, "could not seteuid");
+      exit(EXIT_FAILURE);
+    }
 
   /* check to see if the PRIVSEP_DIR exists */
   if(stat(PRIVSEP_DIR, &sb) == -1)
@@ -1506,6 +1529,14 @@ int scamper_privsep_init()
   unpriv_fd = sockets[0];
   root_fd = sockets[1];
 
+  /*
+   * set the default action for SIGCHLD, in case scamper inherited
+   * SIG_IGN when it started.  this would prevent the parent from
+   * collecting the exit status of the unprivileged child, and
+   * returning that value.
+   */
+  signal(SIGCHLD, SIG_DFL);
+
   if((pid = fork()) == -1)
     {
       printerror(__func__, "could not fork");
@@ -1518,7 +1549,27 @@ int scamper_privsep_init()
        * when this function exits, we call exit() on the forked process.
        */
       ret = privsep_root_do();
-      exit(ret);
+
+      while(waitpid(pid, &status, 0) == -1)
+	{
+	  if(errno == EINTR)
+	    continue;
+	  printerror(__func__, "could not waitpid");
+	  exit(EXIT_FAILURE);
+	}
+
+      if(WIFEXITED(status))
+	{
+	  /* a failing unprivileged process takes precedence */
+	  if(WEXITSTATUS(status) != EXIT_SUCCESS)
+	    exit(WEXITSTATUS(status));
+
+	  /* otherwise, report whether the privileged process failed */
+	  exit(ret == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
+	}
+      if(WIFSIGNALED(status))
+	exit(128 + WTERMSIG(status));
+      exit(EXIT_FAILURE);
     }
 
   /*

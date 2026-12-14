@@ -1,7 +1,7 @@
 /*
  * scamper_dl: manage BPF/PF_PACKET datalink instances for scamper
  *
- * $Id: scamper_dl.c,v 1.251 2026/07/03 21:57:47 mjl Exp $
+ * $Id: scamper_dl.c,v 1.252 2026/11/05 07:25:07 mjl Exp $
  *
  *          Matthew Luckie
  *          Ben Stasiewicz added fragmentation support.
@@ -2878,6 +2878,7 @@ int scamper_dl_open_fd(int ifindex)
  */
 int scamper_dl_open(int ifindex)
 {
+#ifndef _WIN32 /* no scamper_priv_dl() in scamper_priv.h */
   int fd;
 
   if((fd = scamper_priv_dl(ifindex)) == -1)
@@ -2887,6 +2888,10 @@ int scamper_dl_open(int ifindex)
     }
 
   return fd;
+#else
+  printerror_msg(__func__, "unsupported on windows");
+  return -1;
+#endif
 }
 
 void scamper_dl_cleanup()

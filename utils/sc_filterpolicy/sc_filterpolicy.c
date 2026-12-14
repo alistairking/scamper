@@ -1696,19 +1696,22 @@ int main(int argc, char *argv[])
   atexit(cleanup);
 
   if(check_options(argc, argv) != 0)
-    return -1;
+    goto err;
 
 #ifdef HAVE_DAEMON
   /* start a daemon if asked to */
   if((options & OPT_DAEMON) != 0 && daemon(1, 0) != 0)
-    return -1;
+    goto err;
 #endif
 
   if(fp_init() != 0)
-    return -1;
+    goto err;
 
   if(options & OPT_READ)
-    return fp_read();
+    return fp_read() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
-  return fp_data();
+  return fp_data() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+
+ err:
+  return EXIT_FAILURE;
 }

@@ -3,12 +3,12 @@
 .\"
 .\" Author: Matthew Luckie <mjl@luckie.org.nz>
 .\"
-.\" Copyright (c) 2024-2025 The Regents of the University of California
+.\" Copyright (c) 2024-2026 The Regents of the University of California
 .\"               All rights reserved
 .\"
-.\" $Id: sc_minrtt.1,v 1.5 2025/09/17 00:32:56 mjl Exp $
+.\" $Id: sc_minrtt.1,v 1.7 2026/12/13 20:53:29 mjl Exp $
 .\"
-.Dd September 17, 2025
+.Dd December 11, 2026
 .Dt SC_MINRTT 1
 .Os
 .Sh NAME
@@ -32,8 +32,11 @@
 .Op Fl d Ar db-file
 .Op Fl b Ar batchc
 .Op Fl t Ar threadc
+.Op Fl f Ar import-file
+.Op Fl n
+.Op Fl O Ar option
 .Op Fl R Ar regex
-.Ar
+.Op Ar file.warts ...
 .Ek
 .Pp
 .Nm
@@ -49,9 +52,8 @@
 .Sh DESCRIPTION
 The
 .Nm
-utility processes RTT data collected with
-.Xr sc_pinger 1
-using a series of vantage points into a format for
+utility processes RTT data collected from a set of vantage points into
+a format for
 .Xr sc_hoiho 1
 to use.
 .Nm
@@ -69,6 +71,29 @@ and then use the database to create the RTT constraints file for
 .Xr sc_hoiho 1
 using
 .Fl p.
+.Pp
+.Nm
+can process two sources of RTT data.
+By default,
+.Nm
+processes data collected with
+.Xr sc_pinger 1 ,
+efficiently importing samples per-destination within each batch, and
+computing reply-TTL run-lengths for detecting middleboxes that
+produce spurious RTT samples.
+.Nm
+can also process traceroute paths collected with
+.Xr scamper 1
+to obtain RTT samples from ICMP time exceeded messages from routers.
+For this source of RTT data,
+.Nm
+sorts files by vantage point, merges samples per-VP across batches to
+retain only the minimum RTT per address and vantage point pair, and
+does not compute run-lengths.
+These two sources of RTT data cannot be combined in a single import.
+To build a single database containing RTT samples from both sources,
+process the different data sources separately.
+.Pp
 .Nm
 supports the following options:
 .Bl -tag -width Ds
@@ -96,12 +121,45 @@ will import one file per thread in each batch.
 specifies that a sqlite3 database file is to be created.
 .It Fl d Ar db-file
 specifies the name of the sqlite3 database file to use.
+.It Fl f Ar import-file
+specifies a file containing a list of
+.Xr warts 5
+files to import, one filename per line.
+Lines that are empty or begin with # are ignored.
+This option and
+.Xr warts 5
+files on the command line are mutually exclusive.
 .It Fl i
 specifies that the RTT samples in the supplied
 .Xr warts 5
-files collected with
+files should be imported into the sqlite3 database.
+.It Fl n
+specifies that
+.Nm
+should do a dry run.
+.Nm
+will print the list of files to import, and the extracted VP name
+for each.
+This option is useful to check the correctness of a regular expression
+supplied with
+.Fl R .
+.It Fl O Ar option
+allows the behavior of
+.Nm
+to be further tailored.
+The current choice for this option is:
+.Bl -dash -offset 2n -compact -width 1n
+.It
+.Sy ttlexp :
+import RTT samples from TTL-expired messages in
+.Xr scamper 1
+traceroute data.
+By default,
+.Nm
+expects to import RTT samples from
 .Xr sc_pinger 1
-should be imported into the sqlite3 database.
+data.
+.El
 .It Fl p Ar process-mode
 specifies the processing to do on the RTT samples, either
 mode 1 or 2.  Mode 1 identifies VPs that might be contributing
@@ -157,7 +215,7 @@ Given a file with anycast prefixes:
 .Pp
 use
 .Pp
-sc_minrtt -p -d minrtt.sqlite -V vploc.txt -r routers.txt -a anycast.txt
+sc_minrtt -p 2 -d minrtt.sqlite -V vploc.txt -r routers.txt -a anycast.txt
 .Pp
 to dump the minimum set of RTT values per router without using RTT
 samples in the anycast prefixes if the RTT samples also imply the
@@ -205,6 +263,7 @@ so you can supply the same vploc.txt file to both
 and
 .Nm .
 .Sh SEE ALSO
+.Xr scamper 1 ,
 .Xr sc_hoiho 1 ,
 .Xr sc_pinger 1 ,
 .Xr sqlite3 1

@@ -1,7 +1,7 @@
 /*
  * unit_cmd_host : unit tests for host commands
  *
- * $Id: unit_cmd_host.c,v 1.10 2026/09/02 02:25:23 mjl Exp $
+ * $Id: unit_cmd_host.c,v 1.11 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -99,6 +99,22 @@ static int ns_example_com_ns_R_1(const scamper_host_t *in)
      scamper_host_qclass_get(in) != SCAMPER_HOST_CLASS_IN ||
      scamper_host_qtype_get(in) != SCAMPER_HOST_TYPE_NS ||
      scamper_host_retries_get(in) != 1)
+    return -1;
+
+  return 0;
+}
+
+static int ns_example_com_ns_R_0(const scamper_host_t *in)
+{
+  const char *qname;
+
+  if(in == NULL ||
+     check_addr(scamper_host_dst_get(in), "192.0.2.2") != 0 ||
+     (qname = scamper_host_qname_get(in)) == NULL ||
+     strcmp(qname, "ns.example.com") != 0 ||
+     scamper_host_qclass_get(in) != SCAMPER_HOST_CLASS_IN ||
+     scamper_host_qtype_get(in) != SCAMPER_HOST_TYPE_NS ||
+     scamper_host_retries_get(in) != 0)
     return -1;
 
   return 0;
@@ -296,6 +312,11 @@ int main(int argc, char *argv[])
     {"-s 2001:DB8::1 ..example.com", isnull},
     {"-s 192.0.2.1 example.com.", example_com_a},
     {"-s 192.0.2.1 -t mx -O mqtypes=a,aaaa example.com", example_com_mqtypes},
+    {"-s 192.0.2.2 -t ns -R 0 ns.example.com", ns_example_com_ns_R_0},
+    {"-s 192.0.2.1 -R 4 example.com", isnull},
+    {"-s 192.0.2.1 -t not-a-type example.com", isnull},
+    {"-s 192.0.2.1 -s 192.0.2.2 example.com", isnull},
+    {"-s 192.0.2.1 -O mqtypes= example.com", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];

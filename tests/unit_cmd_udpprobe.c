@@ -1,7 +1,7 @@
 /*
  * unit_cmd_udpprobe : unit tests for udpprobe commands
  *
- * $Id: unit_cmd_udpprobe.c,v 1.9 2025/05/02 04:39:00 mjl Exp $
+ * $Id: unit_cmd_udpprobe.c,v 1.10 2026/11/05 18:13:40 mjl Exp $
  *
  *        Matthew Luckie
  *        mjl@luckie.org.nz
@@ -149,6 +149,13 @@ int main(int argc, char *argv[])
     {"-w 6 -d 70 -p 69 192.0.2.1", isnull},
     {"-w 6s -d 70 -p 69 192.0.2.1", isnull},
     {"-O exitfirst -d 70 -p 69 192.0.2.1", exitfirst},
+    {"-c 0 192.0.2.1", isnull},
+    {"-c 21 192.0.2.1", isnull},
+    {"-d 0 192.0.2.1", isnull},
+    {"-p abc 192.0.2.1", isnull},
+    {"-p 123 192.0.2.1", isnull},
+    {"-O unsupported 192.0.2.1", isnull},
+    {"-W 0.4s 192.0.2.1", isnull},
   };
   size_t i, testc = sizeof(tests) / sizeof(sc_test_t);
   char filename[128];
