@@ -154,7 +154,7 @@ jobs:
       - name: Organize things
         run: |
           # Iterate directly through directories matching the scamper-build-* patterns
-          for file in $(find ./scamper-build-macos* -type f -name scamper); do
+          for file in $(find ./scamper-build-{macos,xcode}* -type f -name scamper); do
             platform=$(basename $(dirname "$file"))
             cp "${file}" "scamper-${platform}"
           done
